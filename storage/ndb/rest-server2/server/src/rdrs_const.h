@@ -47,6 +47,7 @@ static inline int bytes_for_ndb_str_len(int ndb_str_len) {
 #define RDRS_WRITE_OP_WRITE  0  // writeTuple - insert or update
 #define RDRS_WRITE_OP_UPDATE 1  // updateTuple - update only, fails if not exists
 #define RDRS_WRITE_OP_INSERT 2  // insertTuple - insert only, fails if exists
+#define RDRS_WRITE_OP_RING_APPEND 3  // NdbRingBufferWriter - next slot of a ring buffer table
 
 // Data types
 // Everything is a string.

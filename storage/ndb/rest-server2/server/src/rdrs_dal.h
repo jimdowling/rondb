@@ -263,6 +263,17 @@ RS_Status ronsql_dal(const char* database,
                      unsigned int threadIndex);
 
 /**
+ * Sets is_column[i] to whether names[i] is a column of database.table. All
+ * false when the table does not exist.
+ */
+RS_Status table_columns_exist(const char *database,
+                              const char *table,
+                              const char *const *names,
+                              unsigned int num_names,
+                              bool *is_column,
+                              unsigned int threadIndex);
+
+/**
  * Returns statistis about RonDB connection
  */
 RS_Status get_rondb_stats(RonDB_Stats *stats);

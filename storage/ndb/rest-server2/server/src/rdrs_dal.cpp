@@ -302,6 +302,10 @@ RS_Status pk_batch_write(void *amalloc_void,
                                        ndb_object,
                                        rate_limit_identity,
                                        rate_limit_identity_len);
+    if (unlikely(pkwrite.sent_ring_append_commit())) {
+      /* An append is not idempotent: no further attempt. */
+      orc = DATA_CONN_OP_RETRY_COUNT;
+    }
   )
   rdrsRonDBConnectionPool->ReturnNdbObject(ndb_object,
                                            &status,
@@ -335,6 +339,37 @@ RS_Status ronsql_dal(const char* database,
                                            &status,
                                            threadIndex);
   DEB_TRACE();
+  return status;
+}
+
+RS_Status table_columns_exist(const char *database,
+                              const char *table,
+                              const char *const *names,
+                              unsigned int num_names,
+                              bool *is_column,
+                              unsigned int threadIndex) {
+  for (unsigned int i = 0; i < num_names; i++) {
+    is_column[i] = false;
+  }
+  Ndb *ndb_object = nullptr;
+  RS_Status status = rdrsRonDBConnectionPool->GetNdbObject(&ndb_object,
+                                                           threadIndex);
+  if (unlikely(status.http_code != SUCCESS)) {
+    return status;
+  }
+  std::string saved_database_name = ndb_object->getDatabaseName();
+  ndb_object->setDatabaseName(database);
+  const NdbDictionary::Table *tableDict =
+    ndb_object->getDictionary()->getTable(table);
+  if (tableDict != nullptr) {
+    for (unsigned int i = 0; i < num_names; i++) {
+      is_column[i] = tableDict->getColumn(names[i]) != nullptr;
+    }
+  }
+  ndb_object->setDatabaseName(saved_database_name.c_str());
+  rdrsRonDBConnectionPool->ReturnNdbObject(ndb_object,
+                                           &status,
+                                           threadIndex);
   return status;
 }
 

@@ -114,6 +114,20 @@ BaseBatchOperations::init_batch_operations(ArenaMalloc *amalloc,
     }
     key_op->m_tableDict = tableDict;
     Uint32 numPrimaryKeys = (Uint32)tableDict->getNoOfPrimaryKeys();
+    const bool ring_append = is_ring_append(req);
+    if (unlikely(ring_append)) {
+      if (unlikely(!tableDict->isRingBuffer())) {
+        RS_Status err = RS_CLIENT_ERROR(
+          std::string("ring-append needs a ring buffer table. Table: ") +
+          req->Table());
+        if (m_isBatch) {
+          req->MarkInvalidOp(err);
+          continue;
+        }
+        return err;
+      }
+      numPrimaryKeys--;
+    }
     Uint32 numColumns = (Uint32)tableDict->getNoOfColumns();
     Uint32 numReadColumns = req->ReadColumnsCount();
     const NdbRecord *ndb_record = tableDict->getDefaultRecord();
@@ -204,6 +218,10 @@ BaseBatchOperations::init_batch_operations(ArenaMalloc *amalloc,
         break;
       }
       Uint32 col_id = pk_col->getColumnNo();
+      if (unlikely(ring_append && col_id == tableDict->getRingIdxColumnNo())) {
+        failed = 1;
+        break;
+      }
       Uint32 col_word = col_id / 32;
       Uint32 col_bit = col_id & 31;
       Uint32 col_bit_value = (pk_bitmap_words[col_word] >> col_bit) & 1;

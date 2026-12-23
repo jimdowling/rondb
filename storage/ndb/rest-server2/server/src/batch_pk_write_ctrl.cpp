@@ -198,10 +198,11 @@ void BatchPKWriteCtrl::batchPKWrite(
     }
     rl_identity = get_rate_limit_identity(api_key);
   } else if (globalConfigs.security.mySQLAuth.enable) {
-    // Per (db, table): pk-insert needs INSERT on the key and written
-    // columns; pk-update needs UPDATE on the written columns and SELECT on
-    // the key columns it finds the row by; pk-write, which inserts or
-    // overwrites, needs INSERT on all of them and UPDATE on the written ones.
+    // Per (db, table): pk-insert and ring-append need INSERT on the key and
+    // written columns; pk-update needs UPDATE on the written columns and
+    // SELECT on the key columns it finds the row by; pk-write, which inserts
+    // or overwrites, needs INSERT on all of them and UPDATE on the written
+    // ones.
     struct TableColumns {
       std::vector<std::string_view> insert;
       std::vector<std::string_view> update;
@@ -213,7 +214,8 @@ void BatchPKWriteCtrl::batchPKWrite(
       TableColumns &access =
         table_accesses[{reqStruct.path.db, reqStruct.path.table}];
       bool inserts = reqStruct.writeOperationType != RDRS_WRITE_OP_UPDATE;
-      bool updates = reqStruct.writeOperationType != RDRS_WRITE_OP_INSERT;
+      bool updates = reqStruct.writeOperationType == RDRS_WRITE_OP_UPDATE ||
+                     reqStruct.writeOperationType == RDRS_WRITE_OP_WRITE;
       for (auto &filter : reqStruct.filters) {
         if (inserts) {
           access.insert.push_back(filter.column);

@@ -1906,7 +1906,7 @@ RS_Status extract_db_and_table(const std::string_view &relativeUrl,
 
 /**
  * Extract database, table and write operation type from relative URL.
- * Accepts pk-write, pk-update, or pk-insert as the request type.
+ * Accepts pk-write, pk-update, pk-insert or ring-append as the request type.
  */
 RS_Status extract_db_table_and_write_op(const std::string_view &relativeUrl,
                                         std::string_view &db,
@@ -1930,13 +1930,17 @@ RS_Status extract_db_table_and_write_op(const std::string_view &relativeUrl,
     writeOpType = RDRS_WRITE_OP_INSERT;
     return CRS_Status::SUCCESS.status;
   }
+  if (request_type == RINGAPPEND) {
+    writeOpType = RDRS_WRITE_OP_RING_APPEND;
+    return CRS_Status::SUCCESS.status;
+  }
   DEB_REL_URL(("6:relativeUrl bad request_type: %.*s",
                (int)request_type.length(), request_type.data()));
   return CRS_Status(static_cast<HTTP_CODE>(
     drogon::HttpStatusCode::k400BadRequest),
     ERROR_INVALID_RELATIVE_URL,
     std::string(rdrsErrorMessage(ERROR_INVALID_RELATIVE_URL)) +
-    " Expected pk-write, pk-update, or pk-insert").status;
+    " Expected pk-write, pk-update, pk-insert or ring-append").status;
 }
 
 /*

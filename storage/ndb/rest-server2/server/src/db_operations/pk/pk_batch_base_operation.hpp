@@ -49,6 +49,9 @@ class BaseBatchOperations {
   virtual RS_Status allocate_key_ops(ArenaMalloc*, Uint32) = 0;
   virtual bool supports_blobs() const { return false; }
   virtual bool supports_read_all_columns() const { return false; }
+  /* A ring-append names every primary key column except ring_idx, which the
+   * server assigns. */
+  virtual bool is_ring_append(PKRRequest *) { return false; }
   virtual NdbTransaction::ExecType get_single_transaction_exec_type() const {
     return NdbTransaction::Commit;  // Default for delete operations
   }

@@ -19,6 +19,7 @@
 
 #include "pkw_operation.hpp"
 #include "NdbBlob.hpp"
+#include "NdbRingBufferWriter.hpp"
 #include "NdbOperation.hpp"
 #include "NdbTransaction.hpp"
 #include "src/db_operations/pk/common.hpp"
@@ -153,6 +154,14 @@ RS_Status BatchWriteOperations::setup_write_columns(ArenaMalloc *amalloc) {
           std::string("Cannot write to primary key column: ") + std::string(colName)));
         break;
       }
+      if (unlikely(key_op->m_write_op_type == RDRS_WRITE_OP_RING_APPEND &&
+                   (Uint32)col->getColumnNo() ==
+                     tableDict->getRingMetaColumnNo())) {
+        req->MarkInvalidOp(RS_CLIENT_ERROR(
+          std::string("Cannot write to the ring buffer's bookkeeping column: ") +
+          std::string(colName)));
+        break;
+      }
 
       key_op->m_writeColumns[j] = col;
 
@@ -252,6 +261,12 @@ RS_Status BatchWriteOperations::setup_write_operations() {
     DEB_NDB_WRITE("tuple op: op[%u], type: %u, num_write_columns: %u, has_blobs: %d",
                 opIdx, key_op->m_write_op_type, key_op->m_num_write_columns,
                 key_op->m_has_write_blobs);
+
+    if (unlikely(key_op->m_write_op_type == RDRS_WRITE_OP_RING_APPEND)) {
+      /* Done by execute_ring_appends(), once the operations prepared here
+       * have been executed. */
+      continue;
+    }
 
     NdbOperation::OperationOptions opts;
     std::memset(&opts, 0, sizeof(opts));
@@ -374,6 +389,71 @@ RS_Status BatchWriteOperations::setup_write_operations() {
   return RS_OK;
 }
 
+/*
+ * Appends the ring-append operations of the current chunk, one transaction
+ * each, in the order of the request.
+ *
+ * The ring writer reads the ring's bookkeeping row under an exclusive lock,
+ * picks the slot, and executes the row and the bookkeeping update without
+ * committing. It executes synchronously, so this runs only after execute()
+ * has completed the asynchronous transactions of the other operations: a
+ * synchronous execute would complete those too and leave execute() waiting
+ * for them. Each append commits before the next one starts, so that two
+ * appends to one ring in a request do not wait for each other's lock.
+ *
+ * A commit is sent once. An append is not idempotent, so nothing here is
+ * retried; a failed operation is reported in its place in the response.
+ */
+RS_Status BatchWriteOperations::execute_ring_appends() {
+  for (Uint32 opIdx = m_first_key; opIdx < m_last_key; opIdx++) {
+    WriteKeyOperation *key_op = &m_key_ops[opIdx];
+    PKRRequest *req = &key_op->m_req;
+    if (likely(key_op->m_write_op_type != RDRS_WRITE_OP_RING_APPEND) ||
+        req->IsInvalidOp()) {
+      continue;
+    }
+    if (unlikely(m_single_transaction)) {
+      req->MarkInvalidOp(RS_CLIENT_ERROR(std::string(
+        "ring-append is not available in a request that runs as one"
+        " transaction (REST.UseSingleTransaction, or a BLOB or TEXT column"
+        " in the request)")));
+      continue;
+    }
+    NdbTransaction *trans = key_op->m_ndbTransaction;
+    require(trans);
+    NdbRingBufferWriter writer(key_op->m_tableDict, key_op->m_ndb_record,
+                               trans);
+    const NdbOperation *appended = nullptr;
+    if (likely(writer.getErrorCode() == 0)) {
+      appended = writer.addRow((const char*)key_op->m_row,
+                               key_op->m_bitmap_write_columns);
+    }
+    if (unlikely(appended == nullptr || writer.flush() != 0)) {
+      std::string message =
+        std::string(rdrsErrorMessage(ERROR_WRITE_OPERATION_FAILED)) +
+        " Operation type: ring-append. Error " +
+        std::to_string(writer.getErrorCode()) + ": " +
+        writer.getErrorMessage();
+      /* 4359: a ring buffer table with TTL needs every column. 4118: the
+       * request does not fit the table. */
+      if (writer.getErrorCode() == 4359 || writer.getErrorCode() == 4118) {
+        req->MarkInvalidOp(RS_CLIENT_ERROR(message));
+      } else {
+        req->MarkInvalidOp(RS_SERVER_ERROR(message));
+      }
+      continue;
+    }
+    key_op->m_ndbOperation = appended;
+    m_sent_ring_append_commit = true;
+    if (unlikely(trans->execute(NdbTransaction::Commit) != 0)) {
+      req->MarkInvalidOp(RS_RONDB_SERVER_ERROR(trans->getNdbError(),
+        std::string(rdrsErrorMessage(ERROR_WRITE_OPERATION_FAILED)) +
+        " Operation type: ring-append"));
+    }
+  }
+  return RS_OK;
+}
+
 RS_Status BatchWriteOperations::perform_operation(
   ArenaMalloc *amalloc,
   Uint32 numOperations,
@@ -437,6 +517,11 @@ RS_Status BatchWriteOperations::perform_operation(
     }
     DEB_NDB_WRITE("execute");
     status = execute();
+    if (unlikely(status.http_code != SUCCESS)) {
+      handle_ndb_error(status);
+      return status;
+    }
+    status = execute_ring_appends();
     if (unlikely(status.http_code != SUCCESS)) {
       handle_ndb_error(status);
       return status;

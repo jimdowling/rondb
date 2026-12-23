@@ -649,8 +649,11 @@ void RonSQLCtrl::ronsql(
     }
   } else if (globalConfigs.security.mySQLAuth.enable) {
     /*
-     * As above: parse without NDB access, then SELECT on the columns the
-     * statement reads from each table. A table the statement reads no
+     * As above, parse and learn the tables and columns. The parser reports
+     * every name a table could own, among them output aliases and columns
+     * of other tables of the statement, and the MySQL server answers for a
+     * name that is no column as for a column without privilege. So only the
+     * names that the table has are checked. A table the statement reads no
      * column of, as in COUNT(*), needs SELECT on the whole table.
      */
     try {
@@ -667,15 +670,38 @@ void RonSQLCtrl::ronsql(
       }
       std::vector<mysql_auth::Access> accesses;
       accesses.reserve(tables.size());
-      for (Uint32 i = 0; i < tables.size(); i++) {
+      status = CRS_Status::SUCCESS.status;
+      for (Uint32 i = 0; i < tables.size() && status.http_code == SUCCESS;
+           i++) {
+        std::string table(tables[i].str, tables[i].len);
+        std::vector<std::string> names(columns[i].begin(), columns[i].end());
+        std::vector<const char*> name_ptrs;
+        for (const std::string &name : names) {
+          name_ptrs.push_back(name.c_str());
+        }
+        std::unique_ptr<bool[]> is_column(new bool[names.size() + 1]);
+        status = table_columns_exist(database.c_str(), table.c_str(),
+                                     name_ptrs.data(),
+                                     (unsigned int)names.size(),
+                                     is_column.get(),
+                                     (unsigned int)currentThreadIndex);
+        std::vector<std::string_view> kept;
+        for (size_t j = 0; j < names.size(); j++) {
+          if (is_column[j]) {
+            kept.push_back(columns[i][j]);
+          }
+        }
+        columns[i] = std::move(kept);
         accesses.push_back({database,
                             std::string_view(tables[i].str, tables[i].len),
                             mysql_auth::PRIV_SELECT,
                             columns[i].empty() ? nullptr : &columns[i]});
       }
-      // A statement that reads no table is refused: authorize() denies an
-      // empty list.
-      status = mysql_auth::authorize(req, accesses);
+      if (status.http_code == SUCCESS) {
+        // A statement that reads no table is refused: authorize() denies an
+        // empty list.
+        status = mysql_auth::authorize(req, accesses);
+      }
     }
     catch (RonSQLPermanentError& e) {
       request->reply_permanent(e.error_class(), e.what());

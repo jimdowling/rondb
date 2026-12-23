@@ -357,6 +357,23 @@ bool is_login_refusal(unsigned code) {
   }
 }
 
+// The server could not look at the statement at all. Says nothing about
+// privileges.
+bool is_server_trouble(unsigned code) {
+  switch (code) {
+    case ER_OUTOFMEMORY:
+    case ER_CON_COUNT_ERROR:
+    case ER_OUT_OF_RESOURCES:
+    case ER_SERVER_SHUTDOWN:
+    case ER_LOCK_WAIT_TIMEOUT:
+    case ER_LOCK_DEADLOCK:
+    case ER_QUERY_INTERRUPTED:
+      return true;
+    default:
+      return false;
+  }
+}
+
 // The server refused to prepare the statement for lack of a privilege, or
 // because the table or a column does not exist, which it reports as a lack
 // of privilege to a user who may not see the table.
@@ -572,7 +589,7 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
   for (Check &item : checks) {
     if (!item.fresh) {
       unsigned prepare_error = connection.prepare(item.sql);
-      if (prepare_error != 0 && !is_denial(prepare_error)) {
+      if (is_connection_error(prepare_error) || is_server_trouble(prepare_error)) {
         // No answer. A cached one that is still usable stands in for it.
         rdrs_logger::warn("MySQL authentication: a privilege check failed with MySQL error " +
                           std::to_string(prepare_error));
@@ -581,11 +598,19 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
         }
       } else {
         item.allowed = prepare_error == 0;
-        std::lock_guard<std::mutex> lock(entry->mutex);
-        if (entry->decisions.size() >= kMaxDecisionsPerUser) {
-          entry->decisions.clear();
+        if (prepare_error != 0 && !is_denial(prepare_error)) {
+          // The MySQL server will not have this statement for another reason
+          // than a missing privilege, such as a value for a generated
+          // column. Refused, and asked again next time.
+          rdrs_logger::warn("MySQL authentication: a privilege check was refused with MySQL "
+                            "error " + std::to_string(prepare_error));
+        } else {
+          std::lock_guard<std::mutex> lock(entry->mutex);
+          if (entry->decisions.size() >= kMaxDecisionsPerUser) {
+            entry->decisions.clear();
+          }
+          entry->decisions[item.key] = Decision{item.allowed, now};
         }
-        entry->decisions[item.key] = Decision{item.allowed, now};
       }
     }
     if (!item.allowed) {

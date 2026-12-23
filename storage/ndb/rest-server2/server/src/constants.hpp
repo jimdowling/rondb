@@ -31,6 +31,7 @@
 #define PKWRITE             "pk-write"
 #define PKUPDATE            "pk-update"
 #define PKINSERT            "pk-insert"
+#define RINGAPPEND          "ring-append"
 #define BATCH               "batch"
 #define BATCHDELETE         "batchdelete"
 #define BATCHWRITE          "batchwrite"

@@ -22,6 +22,7 @@
 
 #include "pk_batch_base_operation.hpp"
 #include "common.hpp"
+#include "src/rdrs_const.h"
 #include "src/rdrs_dal.h"
 
 #include <memory>
@@ -46,17 +47,21 @@ struct WriteKeyOperation : public BaseKeyOperation {
   NdbBlob **m_write_blob_handles;
   // Flag indicating if any write column is a BLOB/TEXT
   bool m_has_write_blobs;
-  // Write operation type: RDRS_WRITE_OP_WRITE, _UPDATE, or _INSERT
+  // Write operation type: RDRS_WRITE_OP_WRITE, _UPDATE, _INSERT or _RING_APPEND
   Uint32 m_write_op_type;
 };
 
 class BatchWriteOperations : public BaseBatchOperations {
  private:
   struct WriteKeyOperation *m_key_ops;
+  bool m_sent_ring_append_commit = false;
 
   // Implementation of virtual methods from BaseBatchOperations
   BaseKeyOperation* get_key_op(Uint32 i) override { return &m_key_ops[i]; }
   RS_Status allocate_key_ops(ArenaMalloc* amalloc, Uint32 numOps) override;
+  bool is_ring_append(PKRRequest *req) override {
+    return req->WriteOperationType() == RDRS_WRITE_OP_RING_APPEND;
+  }
 
  public:
    BatchWriteOperations();
@@ -72,5 +77,9 @@ class BatchWriteOperations : public BaseBatchOperations {
    // Write-specific methods
    RS_Status setup_write_columns(ArenaMalloc *amalloc);
    RS_Status setup_write_operations();
+   RS_Status execute_ring_appends();
+   /* True once the commit of a ring-append has been sent. The batch must not
+    * be executed again after that, whatever became of it. */
+   bool sent_ring_append_commit() const { return m_sent_ring_append_commit; }
 };
 #endif  // STORAGE_NDB_REST_SERVER2_SERVER_SRC_DB_OPERATIONS_PK_PKW_OPERATION_HPP_
