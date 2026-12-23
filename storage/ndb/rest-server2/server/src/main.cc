@@ -45,6 +45,7 @@ constexpr const char* const usageHelp =
 #include "metrics.hpp"
 #include "scan_metrics.hpp"
 #include "src/api_key.hpp"
+#include "src/mysql_auth.hpp"
 #include "src/fs_cache.hpp"
 #include "storage/ndb/src/ronsql/RdrsSchemaCache.hpp"
 #include "tls_util.hpp"
@@ -92,6 +93,7 @@ using namespace pink;
 // Cleanup logic
 static bool g_did_ndb_init = false;
 static bool g_did_start_api_key_cache = false;
+static bool g_did_start_mysql_auth = false;
 static bool g_did_start_fs_cache = false;
 static const char* g_pidfile = nullptr;
 static RonDBConnection* g_rondbConnection = nullptr;
@@ -201,6 +203,8 @@ static void do_exit() {
   }
   if (g_did_start_api_key_cache)
     stop_api_key_cache();
+  if (g_did_start_mysql_auth)
+    mysql_auth::stop();
   if (g_did_start_fs_cache)
     stop_fs_cache();
   stop_schema_cache();
@@ -621,6 +625,11 @@ int main(int argc, char *argv[]) {
   if (globalConfigs.rest.enable) {
     apiKeyCachePtr = start_api_key_cache();
     g_did_start_api_key_cache = true;
+
+    if (globalConfigs.security.mySQLAuth.enable) {
+      mysql_auth::start();
+      g_did_start_mysql_auth = true;
+    }
 
     start_fs_cache();
     g_did_start_fs_cache = true;

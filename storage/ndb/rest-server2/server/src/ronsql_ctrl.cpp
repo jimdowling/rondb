@@ -27,6 +27,7 @@
 #include "db_operations/ronsql/ronsql_operation.hpp"
 #include "storage/ndb/src/ronsql/RonSQLPerf.hpp"
 #include "api_key.hpp"
+#include "mysql_auth.hpp"
 #include "rate_limit.hpp"
 #include <metrics.hpp>
 #include "storage/ndb/src/ronsql/RdrsSchemaCache.hpp"
@@ -645,6 +646,59 @@ void RonSQLCtrl::ronsql(
     if (!rl_identity.empty()) {
       params.rate_limit_identity = rl_identity.c_str();
       params.rate_limit_identity_len = (Uint32)rl_identity.size();
+    }
+  } else if (globalConfigs.security.mySQLAuth.enable) {
+    /*
+     * As above: parse without NDB access, then SELECT on the columns the
+     * statement reads from each table. A table the statement reads no
+     * column of, as in COUNT(*), needs SELECT on the whole table.
+     */
+    try {
+      RonSQLPreparer parser(params,
+                            RonSQLPreparer::ParseOnly{database.c_str()});
+      const DynamicArray<LexCString>& tables = parser.get_accessed_tables();
+      const DynamicArray<RonSQLPreparer::AccessedColumn>& accessed_columns =
+        parser.get_accessed_columns();
+      std::vector<std::vector<std::string_view>> columns(tables.size());
+      for (Uint32 i = 0; i < accessed_columns.size(); i++) {
+        const RonSQLPreparer::AccessedColumn& col = accessed_columns[i];
+        columns[col.table_idx].push_back(
+          std::string_view(col.column.str, col.column.len));
+      }
+      std::vector<mysql_auth::Access> accesses;
+      accesses.reserve(tables.size());
+      for (Uint32 i = 0; i < tables.size(); i++) {
+        accesses.push_back({database,
+                            std::string_view(tables[i].str, tables[i].len),
+                            mysql_auth::PRIV_SELECT,
+                            columns[i].empty() ? nullptr : &columns[i]});
+      }
+      // A statement that reads no table is refused: authorize() denies an
+      // empty list.
+      status = mysql_auth::authorize(req, accesses);
+    }
+    catch (RonSQLPermanentError& e) {
+      request->reply_permanent(e.error_class(), e.what());
+      DEB_TRACE();
+      return;
+    }
+    catch (std::exception& e) {
+      err_stream << "[internal] Caught exception: " << e.what() << "\n";
+      resp->setStatusCode(drogon::HttpStatusCode::k500InternalServerError);
+      resp->setContentTypeCodeAndCustomString(
+        drogon::CT_TEXT_PLAIN, "content-type: text/plain; charset=utf-8; \r\n");
+      resp->addHeader("X-RonSQL-Error-Class", "internal");
+      resp->setBody(err_stream.str());
+      callback(resp);
+      DEB_TRACE();
+      return;
+    }
+    if (status.http_code != SUCCESS) {
+      resp->setBody(std::string(status.message));
+      resp->setStatusCode((drogon::HttpStatusCode)status.http_code);
+      callback(resp);
+      DEB_TRACE();
+      return;
     }
   }
 

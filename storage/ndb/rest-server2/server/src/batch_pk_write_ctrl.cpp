@@ -24,6 +24,7 @@
 #include "buffer_chain.hpp"
 #include "pk_data_structs.hpp"
 #include "api_key.hpp"
+#include "mysql_auth.hpp"
 #include "src/constants.hpp"
 #include "rate_limit.hpp"
 #include "metrics.hpp"
@@ -196,6 +197,62 @@ void BatchPKWriteCtrl::batchPKWrite(
       return;
     }
     rl_identity = get_rate_limit_identity(api_key);
+  } else if (globalConfigs.security.mySQLAuth.enable) {
+    // Per (db, table): pk-insert needs INSERT on the key and written
+    // columns; pk-update needs UPDATE on the written columns and SELECT on
+    // the key columns it finds the row by; pk-write, which inserts or
+    // overwrites, needs INSERT on all of them and UPDATE on the written ones.
+    struct TableColumns {
+      std::vector<std::string_view> insert;
+      std::vector<std::string_view> update;
+      std::vector<std::string_view> filter;
+    };
+    std::map<std::pair<std::string_view, std::string_view>,
+             TableColumns> table_accesses;
+    for (auto &reqStruct : reqStructs) {
+      TableColumns &access =
+        table_accesses[{reqStruct.path.db, reqStruct.path.table}];
+      bool inserts = reqStruct.writeOperationType != RDRS_WRITE_OP_UPDATE;
+      bool updates = reqStruct.writeOperationType != RDRS_WRITE_OP_INSERT;
+      for (auto &filter : reqStruct.filters) {
+        if (inserts) {
+          access.insert.push_back(filter.column);
+        } else {
+          access.filter.push_back(filter.column);
+        }
+      }
+      for (auto &writeColumn : reqStruct.writeColumns) {
+        if (inserts) {
+          access.insert.push_back(writeColumn.column);
+        }
+        if (updates) {
+          access.update.push_back(writeColumn.column);
+        }
+      }
+    }
+    std::vector<mysql_auth::Access> accesses;
+    for (auto &entry : table_accesses) {
+      std::string_view db = entry.first.first;
+      std::string_view table = entry.first.second;
+      if (!entry.second.insert.empty()) {
+        accesses.push_back({db, table, mysql_auth::PRIV_INSERT,
+                            &entry.second.insert});
+      }
+      if (!entry.second.update.empty()) {
+        accesses.push_back({db, table, mysql_auth::PRIV_UPDATE,
+                            &entry.second.update});
+      }
+      if (!entry.second.filter.empty()) {
+        accesses.push_back({db, table, mysql_auth::PRIV_SELECT,
+                            &entry.second.filter});
+      }
+    }
+    status = mysql_auth::authorize(req, accesses);
+    if (unlikely(status.http_code != SUCCESS)) {
+      setErrorResponse(req, resp, status);
+      callback(resp);
+      return;
+    }
   }
   ArenaMalloc amalloc(256 * 1024);
   // Execute

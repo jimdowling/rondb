@@ -23,6 +23,7 @@
 #include "buffer_manager.hpp"
 #include "pk_data_structs.hpp"
 #include "api_key.hpp"
+#include "mysql_auth.hpp"
 #include "src/constants.hpp"
 #include "rate_limit.hpp"
 #include "metrics.hpp"
@@ -213,6 +214,43 @@ void ScanReadCtrl::ScanRead(
       return;
     }
     rl_identity = get_rate_limit_identity(api_key);
+  } else if (globalConfigs.security.mySQLAuth.enable) {
+    // SELECT on the returned, filter and index-key columns, or on every
+    // column when the scan returns whole rows.
+    std::vector<std::string_view> columns;
+    for (const ScanReadColumn &readColumn : reqStruct.readColumns) {
+      columns.push_back(readColumn.column);
+    }
+    if (!reqStruct.readColumns.empty()) {
+      std::function<void(const std::shared_ptr<FilterNode>&)> collect =
+        [&](const std::shared_ptr<FilterNode> &node) {
+          if (node == nullptr) {
+            return;
+          }
+          if (!node->column.empty()) {
+            columns.push_back(node->column);
+          }
+          for (const std::shared_ptr<FilterNode> &child : node->children) {
+            collect(child);
+          }
+        };
+      collect(reqStruct.filterRoot);
+      if (reqStruct.index != std::nullopt) {
+        for (const std::string &column : reqStruct.index->columns) {
+          columns.push_back(column);
+        }
+      }
+    }
+    status = mysql_auth::authorize(
+        req, {{reqStruct.path.db, reqStruct.path.table,
+               mysql_auth::PRIV_SELECT,
+               reqStruct.readColumns.empty() ? nullptr : &columns}});
+    if (unlikely(status.http_code != SUCCESS)) {
+      resp->setBody(std::string(status.message));
+      resp->setStatusCode((drogon::HttpStatusCode)status.http_code);
+      callback(resp);
+      return;
+    }
   }
 
   RJ_Document doc;

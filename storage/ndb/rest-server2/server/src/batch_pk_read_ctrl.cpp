@@ -24,6 +24,7 @@
 #include "buffer_chain.hpp"
 #include "pk_data_structs.hpp"
 #include "api_key.hpp"
+#include "mysql_auth.hpp"
 #include "src/constants.hpp"
 #include "rate_limit.hpp"
 #include "error_response.hpp"
@@ -213,6 +214,44 @@ void BatchPKReadCtrl::batchPKRead(
       return;
     }
     rl_identity = get_rate_limit_identity(api_key);
+  } else if (globalConfigs.security.mySQLAuth.enable) {
+    // One SELECT check per (db, table) of the batch: on the read and filter
+    // columns of its operations, or on every column if one of them returns
+    // the whole row.
+    struct TableColumns {
+      bool whole_row = false;
+      std::vector<std::string_view> columns;
+    };
+    std::map<std::pair<std::string_view, std::string_view>,
+             TableColumns> table_accesses;
+    for (auto &reqStruct : reqStructs) {
+      TableColumns &access =
+        table_accesses[{reqStruct.path.db, reqStruct.path.table}];
+      if (reqStruct.readColumns.empty()) {
+        access.whole_row = true;
+        continue;
+      }
+      for (auto &readColumn : reqStruct.readColumns) {
+        access.columns.push_back(readColumn.column);
+      }
+      for (auto &filter : reqStruct.filters) {
+        access.columns.push_back(filter.column);
+      }
+    }
+    std::vector<mysql_auth::Access> accesses;
+    accesses.reserve(table_accesses.size());
+    for (auto &entry : table_accesses) {
+      accesses.push_back({entry.first.first, entry.first.second,
+                          mysql_auth::PRIV_SELECT,
+                          entry.second.whole_row ? nullptr
+                                                 : &entry.second.columns});
+    }
+    status = mysql_auth::authorize(req, accesses);
+    if (unlikely(status.http_code != SUCCESS)) {
+      setErrorResponse(req, resp, status);
+      callback(resp);
+      return;
+    }
   }
   ArenaMalloc amalloc(256 * 1024);
   // Execute

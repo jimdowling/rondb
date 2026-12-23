@@ -24,6 +24,7 @@
 #include "buffer_chain.hpp"
 #include "pk_data_structs.hpp"
 #include "api_key.hpp"
+#include "mysql_auth.hpp"
 #include "src/constants.hpp"
 #include "rate_limit.hpp"
 #include "metrics.hpp"
@@ -197,6 +198,37 @@ void BatchPKDeleteCtrl::batchPKDelete(
       return;
     }
     rl_identity = get_rate_limit_identity(api_key);
+  } else if (globalConfigs.security.mySQLAuth.enable) {
+    // Per (db, table): DELETE, and SELECT on the key columns the rows are
+    // found by and on the columns of the deleted rows that are returned.
+    std::map<std::pair<std::string_view, std::string_view>,
+             std::vector<std::string_view>> table_accesses;
+    for (auto &reqStruct : reqStructs) {
+      std::vector<std::string_view> &columns =
+        table_accesses[{reqStruct.path.db, reqStruct.path.table}];
+      for (auto &filter : reqStruct.filters) {
+        columns.push_back(filter.column);
+      }
+      for (auto &readColumn : reqStruct.readColumns) {
+        columns.push_back(readColumn.column);
+      }
+    }
+    std::vector<mysql_auth::Access> accesses;
+    for (auto &entry : table_accesses) {
+      std::string_view db = entry.first.first;
+      std::string_view table = entry.first.second;
+      accesses.push_back({db, table, mysql_auth::PRIV_DELETE, nullptr});
+      if (!entry.second.empty()) {
+        accesses.push_back({db, table, mysql_auth::PRIV_SELECT,
+                            &entry.second});
+      }
+    }
+    status = mysql_auth::authorize(req, accesses);
+    if (unlikely(status.http_code != SUCCESS)) {
+      setErrorResponse(req, resp, status);
+      callback(resp);
+      return;
+    }
   }
   ArenaMalloc amalloc(256 * 1024);
   // Execute

@@ -597,20 +597,76 @@ CLASS
 )
 
 CLASS
+(MySQLAuth,
+ CM(bool, enable, Enable, false,
+    "Authenticate REST requests with the name and password of a MySQL user,"
+    " sent as HTTP Basic credentials, and authorize them with that user's"
+    " MySQL privileges. Cannot be combined with"
+    " .Security.APIKey.UseHopsworksAPIKeys. The feature store endpoints are"
+    " not available in this mode.")
+ CM(std::string, serverHost, ServerHost, "127.0.0.1",
+    "Host of the MySQL server that checks credentials and privileges. The"
+    " users must exist on it; NDB_STORED_USER gives every MySQL server of"
+    " the cluster the same users.")
+ CM(Uint16, serverPort, ServerPort, 3306, "Port of that MySQL server.")
+ CM(bool, serverTLS, ServerTLS, true,
+    "Require TLS on the connection to the MySQL server.")
+ CM(std::string, serverCACertFile, ServerCACertFile, "",
+    "CA certificate to verify the MySQL server's certificate with. If"
+    " empty, the connection is encrypted but the server is not verified.")
+ CM(Uint32, connectTimeoutMS, ConnectTimeoutMS, 3000,
+    "Timeout for connecting to the MySQL server and for each answer.")
+ CM(Uint32, cacheSoftTTLMS, CacheSoftTTLMS, 30000,
+    "A cached answer of the MySQL server is used without asking again for"
+    " this long.")
+ CM(Uint32, cacheHardTTLMS, CacheHardTTLMS, 60000,
+    "A cached answer older than CacheSoftTTLMS is still used while the"
+    " MySQL server cannot be reached, until it is this old. A REVOKE, a"
+    " locked account or a changed password is in force after at most this"
+    " long.")
+ CM(Uint32, maxFailedLogins, MaxFailedLogins, 10,
+    "Failed logins of one user within FailedLoginWindowMS after which"
+    " further attempts with a password that is not cached are refused"
+    " without asking the MySQL server.")
+ CM(Uint32, failedLoginWindowMS, FailedLoginWindowMS, 60000, "")
+ CM(std::string, adminUsers, AdminUsers, "",
+    "Comma-separated MySQL users that may use the endpoints that operate"
+    " this server: TTL purge and slow scans. Empty: nobody.")
+ PROBLEM(enable && serverHost.empty(),
+         "the MySQL server host cannot be empty")
+ PROBLEM(enable && serverPort == 0,
+         "the MySQL server port cannot be 0")
+ PROBLEM(cacheSoftTTLMS > cacheHardTTLMS,
+         "CacheSoftTTLMS cannot be greater than CacheHardTTLMS")
+ PROBLEM(maxFailedLogins == 0, "MaxFailedLogins must be greater than 0")
+)
+
+CLASS
 (Security,
  CM(bool, insecureAllowAll, InsecureAllowAll, false,
     "WARNING, INSECURE! Authorize everyone to do everything, even"
     " without authentication")
  CM(TLS, tls, TLS, TLS(), "")
  CM(APIKey, apiKey, APIKey, APIKey(), "")
+ CM(MySQLAuth, mySQLAuth, MySQLAuth, MySQLAuth(), "")
  PROBLEM(insecureAllowAll && apiKey.useHopsworksAPIKeys,
          "When .Security.InsecureAllowAll is set,"
          " .Security.APIKey.UseHopsworksAPIKeys must be turned off")
- PROBLEM(!insecureAllowAll && !apiKey.useHopsworksAPIKeys,
+ PROBLEM(insecureAllowAll && mySQLAuth.enable,
+         "When .Security.InsecureAllowAll is set,"
+         " .Security.MySQLAuth.Enable must be turned off")
+ PROBLEM(apiKey.useHopsworksAPIKeys && mySQLAuth.enable,
+         "Only one of .Security.APIKey.UseHopsworksAPIKeys and"
+         " .Security.MySQLAuth.Enable can be set")
+ PROBLEM(!insecureAllowAll && !apiKey.useHopsworksAPIKeys &&
+         !mySQLAuth.enable,
          "When all authentication methods are turned off,"
-         " .Security.InsecureAllowAll must be set. (The only authentication"
-         " method supported in this version is"
-         " .Security.APIKey.UseHopsworksAPIKeys)")
+         " .Security.InsecureAllowAll must be set. (The authentication"
+         " methods are .Security.APIKey.UseHopsworksAPIKeys and"
+         " .Security.MySQLAuth.Enable)")
+ PROBLEM(mySQLAuth.enable && !tls.enableTLS,
+         ".Security.MySQLAuth.Enable requires .Security.TLS.EnableTLS:"
+         " every request carries the password")
 )
 
 CLASS

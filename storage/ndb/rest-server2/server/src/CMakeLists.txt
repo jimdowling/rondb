@@ -48,6 +48,7 @@ file(GLOB_RECURSE SRC
         main.cc
         metadata.cpp
         metrics.cpp
+        mysql_auth.cpp
         mystring.cpp
         ndb_api_helper.cpp
         operations_feature_store.cpp

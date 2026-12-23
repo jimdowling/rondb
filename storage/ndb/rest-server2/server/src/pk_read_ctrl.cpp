@@ -25,6 +25,7 @@
 #include "buffer_manager.hpp"
 #include "buffer_chain.hpp"
 #include "api_key.hpp"
+#include "mysql_auth.hpp"
 #include "config_structs.hpp"
 #include "constants.hpp"
 #include "rate_limit.hpp"
@@ -131,6 +132,25 @@ void PKReadCtrl::pkRead(const drogon::HttpRequestPtr &req,
       return;
     }
     rl_identity = get_rate_limit_identity(api_key);
+  } else if (globalConfigs.security.mySQLAuth.enable) {
+    // Without read columns the whole row is returned.
+    std::vector<std::string_view> columns;
+    for (auto &readColumn : reqStruct.readColumns) {
+      columns.push_back(readColumn.column);
+    }
+    for (auto &filter : reqStruct.filters) {
+      columns.push_back(filter.column);
+    }
+    status = mysql_auth::authorize(
+        req, {{reqStruct.path.db, reqStruct.path.table,
+               mysql_auth::PRIV_SELECT,
+               reqStruct.readColumns.empty() ? nullptr : &columns}});
+    if (unlikely(status.http_code != SUCCESS)) {
+      resp->setBody(std::string(status.message));
+      resp->setStatusCode((drogon::HttpStatusCode)status.http_code);
+      callback(resp);
+      return;
+    }
   }
 
   ArenaMalloc amalloc(64 * 1024);
