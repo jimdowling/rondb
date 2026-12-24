@@ -83,7 +83,9 @@ file(GLOB_RECURSE SRC
         ttl_purge_ctrl.cpp
         scan_read_ctrl.cpp
         scan_metrics.cpp
+        schema_ctrl.cpp
         slow_scan_ctrl.cpp
+        table_schema.cpp
 )
 NDB_ADD_EXECUTABLE(${PROJECT_NAME} ${SRC} STATIC_NDBCLIENT)
 

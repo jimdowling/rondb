@@ -666,7 +666,8 @@ const std::unordered_map<std::string, Route> &routes() {
     };
     add(Route::kHandler, {PKREAD_PATH, PKREAD_PATH_V2, BATCH_PATH, BATCH_PATH_V2,
                           BATCHWRITE_PATH, BATCHWRITE_PATH_V2, BATCHDELETE_PATH,
-                          BATCHDELETE_PATH_V2, SCAN_PATH, RONSQL_PATH, RONSQL_PATH_V2});
+                          BATCHDELETE_PATH_V2, SCAN_PATH, SCHEMA_PATH, RONSQL_PATH,
+                          RONSQL_PATH_V2});
     add(Route::kAdmin, {TTL_PURGE_PATH, TTL_PURGE_CONFIG_PATH, TTL_PURGE_STATUS_PATH,
                         TTL_PURGE_METRICS_PATH, TTL_PURGE_TABLES_PATH, TTL_PURGE_TABLE_PATH,
                         "/0.1.0/slow-scans"});

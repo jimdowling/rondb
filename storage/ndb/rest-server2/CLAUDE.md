@@ -300,6 +300,7 @@ class BatchPKReadCtrl : public drogon::HttpController<BatchPKReadCtrl> {
 | `/<version>/ping` | GET | Health check |
 | `/<version>/health` | GET | Detailed health status |
 | `/<version>/{db}/{table}/pk-read` | POST | Single row read |
+| `/0.1.0/{db}/{table}/schema` | GET | Table definition from the NDB dictionary; format in `server/src/table_schema.hpp`, test `rdrs2.rdrs2_schema` |
 | `/<version>/ronsql` | POST | RonSQL queries |
 
 ### Implementation Details

@@ -41,6 +41,7 @@
 #define BATCH_FEATURE_STORE "batch_feature_store"
 #define FEATURE_STORE_SCAN  "feature_store_scan"
 #define SCAN                "scan"
+#define SCHEMA              "schema"
 
 #define MAKE_PATH(version, endpoint) "/" version "/" endpoint
 
@@ -51,6 +52,7 @@
 #define BATCHDELETE_PATH  MAKE_PATH(API_VERSION, BATCHDELETE)
 #define BATCHWRITE_PATH   MAKE_PATH(API_VERSION, BATCHWRITE)
 #define SCAN_PATH  "/" API_VERSION "/{db}/{table}/" SCAN
+#define SCHEMA_PATH "/" API_VERSION "/{db}/{table}/" SCHEMA
 
 #define PKREAD_PATH              "/" API_VERSION "/{db}/{table}/" PKREAD
 #define RONSQL_PATH              "/" API_VERSION "/" RONSQL

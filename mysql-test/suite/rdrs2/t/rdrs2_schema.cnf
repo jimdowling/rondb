@@ -1,0 +1,10 @@
+# Config for rdrs2_schema: the suite's cluster and REST servers, and a third
+# REST server that authenticates requests with MySQL users
+# (Security.MySQLAuth), which needs TLS. It asks the first MySQL server.
+!include suite/rdrs2/my.cnf
+
+[rdrs.3.1]
+config-json-template=suite/rdrs2/rdrs_config_template_mysql_auth.json
+
+[ENV]
+RDRS_MYSQLAUTH_PORT=           @rdrs.3.1.port

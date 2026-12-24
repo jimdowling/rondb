@@ -1,0 +1,34 @@
+{
+  "PIDFile": "@pid-file",
+  "REST": {
+    "ServerIP": "@bind-address",
+    "ServerPort": @port,
+    "ProbePort": @probeport
+  },
+  "RonDB": {
+      "Mgmds": [ { "IP": "@cluster_config.ndb_mgmd.1.1.HostName",
+                   "Port": @cluster_config.ndb_mgmd.1.1.PortNumber } ]
+  },
+  "Security": {
+    "InsecureAllowAll": false,
+    "TLS": {
+      "EnableTLS": true,
+      "RequireAndVerifyClientCert": false,
+      "CertificateFile": "@std-data/hopsworks_fake_certificates/hw_service_and_intermediate.pem",
+      "PrivateKeyFile": "@std-data/hopsworks_fake_certificates/hw_service.key",
+      "RootCACertFile": "@std-data/hopsworks_fake_certificates/hw_root.pem"
+    },
+    "APIKey": {
+      "UseHopsworksAPIKeys": false
+    },
+    "MySQLAuth": {
+      "Enable": true,
+      "ServerHost": "127.0.0.1",
+      "ServerPort": @mysqld.1.1.port,
+      "ServerCACertFile": "@mysqld.1.1.ssl-ca"
+    }
+  },
+  "Log": {
+    "Level": "INFO"
+  }
+}

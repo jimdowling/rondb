@@ -1,0 +1,253 @@
+--source include/have_util_curl.inc
+
+--echo ===== Tables =====
+CREATE DATABASE schema_db;
+USE schema_db;
+
+CREATE TABLE all_types (
+  c_int             INT NOT NULL,
+  c_tinyint         TINYINT,
+  c_tinyint_u       TINYINT UNSIGNED,
+  c_boolean         BOOLEAN,
+  c_smallint        SMALLINT,
+  c_smallint_u      SMALLINT UNSIGNED,
+  c_mediumint       MEDIUMINT,
+  c_mediumint_u     MEDIUMINT UNSIGNED,
+  c_int_u           INT UNSIGNED,
+  c_bigint          BIGINT,
+  c_bigint_u        BIGINT UNSIGNED,
+  c_float           FLOAT,
+  c_double          DOUBLE,
+  c_decimal         DECIMAL(12,3),
+  c_decimal_u       DECIMAL(20,0) UNSIGNED,
+  c_char            CHAR(10) CHARACTER SET latin1,
+  c_char_utf8mb4    CHAR(10) CHARACTER SET utf8mb4,
+  c_varchar         VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+                    NOT NULL,
+  c_varchar_long    VARCHAR(1000) CHARACTER SET utf8mb3,
+  c_binary          BINARY(16),
+  c_varbinary       VARBINARY(200),
+  c_varbinary_long  VARBINARY(3000),
+  c_tinytext        TINYTEXT,
+  c_text            TEXT,
+  c_mediumtext      MEDIUMTEXT,
+  c_longtext        LONGTEXT,
+  c_tinyblob        TINYBLOB,
+  c_blob            BLOB,
+  c_mediumblob      MEDIUMBLOB,
+  c_longblob        LONGBLOB,
+  c_date            DATE,
+  c_time            TIME,
+  c_time_3          TIME(3),
+  c_datetime        DATETIME,
+  c_datetime_6      DATETIME(6),
+  c_timestamp       TIMESTAMP NULL,
+  c_timestamp_6     TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  c_year            YEAR,
+  c_bit             BIT(5),
+  c_bit_64          BIT(64),
+  c_enum            ENUM('a', 'b'),
+  c_set             SET('x', 'y'),
+  c_json            JSON,
+  c_geometry        GEOMETRY,
+  PRIMARY KEY (c_int)
+) ENGINE=NDB;
+
+CREATE TABLE key_order (
+  a INT NOT NULL,
+  b VARCHAR(20) NOT NULL,
+  c BIGINT NOT NULL,
+  v INT,
+  w INT,
+  u INT NOT NULL,
+  PRIMARY KEY (c, a, b),
+  KEY by_v (v, a),
+  UNIQUE KEY uniq_w (w, c),
+  UNIQUE KEY uniq_u (u) USING HASH
+) ENGINE=NDB;
+
+CREATE TABLE key_hash (
+  b INT NOT NULL,
+  a INT NOT NULL,
+  v INT,
+  PRIMARY KEY (a, b) USING HASH
+) ENGINE=NDB;
+
+CREATE TABLE no_key (
+  v INT,
+  w VARCHAR(10)
+) ENGINE=NDB;
+
+CREATE TABLE ttl_table (
+  id INT NOT NULL PRIMARY KEY,
+  ts TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  v  INT,
+  KEY ttl_index (ts)
+) ENGINE=NDB COMMENT='NDB_TABLE=TTL=3600@ts';
+
+CREATE TABLE ring_table (
+  user_id   INT NOT NULL,
+  ring_idx  INT NOT NULL DEFAULT 0,
+  ring_meta VARBINARY(64),
+  payload   VARCHAR(100),
+  PRIMARY KEY (user_id, ring_idx)
+) ENGINE=NDB COMMENT='NDB_TABLE=MAX_ROWS_PER_PK=3@ring_idx@ring_meta';
+
+CREATE TABLE ring_ttl_table (
+  user_id   INT NOT NULL,
+  ring_idx  INT NOT NULL DEFAULT 0,
+  ring_meta VARBINARY(64),
+  ts        TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  payload   VARCHAR(100),
+  PRIMARY KEY (user_id, ring_idx),
+  KEY ttl_index (ts)
+) ENGINE=NDB
+  COMMENT='NDB_TABLE=TTL=86400@ts,MAX_ROWS_PER_PK=100@ring_idx@ring_meta';
+
+--echo ===== MySQL users for the server with MySQL authentication =====
+CREATE USER 'schema_table'@'%' IDENTIFIED BY 'table-pass';
+CREATE USER 'schema_columns'@'%' IDENTIFIED BY 'columns-pass';
+CREATE USER 'schema_nothing'@'%' IDENTIFIED BY 'nothing-pass';
+GRANT SELECT ON schema_db.key_order TO 'schema_table'@'%';
+GRANT SELECT (a, b, c) ON schema_db.key_order TO 'schema_columns'@'%';
+
+# The body, then the HTTP status.
+--let $curl= curl -sS -w " [HTTP %{http_code}]"
+--let $open= $curl http://$RDRS_NOKEY_HOST:$RDRS_NOKEY_PORT/0.1.0
+--let $with_key= $curl http://$RDRS_WITHKEY_HOST:$RDRS_WITHKEY_PORT/0.1.0
+# The certificate of the server is for the name rdrs.
+--let $mysql_auth= $curl --cacert $MYSQL_TEST_DIR/std_data/hopsworks_fake_certificates/hw_root.pem --resolve rdrs:$RDRS_MYSQLAUTH_PORT:127.0.0.1
+--let $mysql_auth_url= https://rdrs:$RDRS_MYSQLAUTH_PORT/0.1.0
+--let $pk_read= -X POST -H "Content-Type: application/json" -d '{"filters":[{"column":"c","value":1},{"column":"a","value":1},{"column":"b","value":"x"}]}'
+
+--echo
+--echo ===== One column of every type =====
+--echo BOOLEAN is the 8 bit integer MySQL stores. ENUM and SET are "other".
+--echo JSON and GEOMETRY are "blob".
+--let $schema_curl= $open/schema_db
+--let $schema_table= all_types
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== Primary key order, an ordered index, unique indexes =====
+--echo The key is in the order of its PRIMARY KEY clause, not in table order.
+--echo UNIQUE KEY uniq_w is an ordered index and a unique hash index;
+--echo uniq_u, USING HASH, is only the unique hash index.
+--let $schema_table= key_order
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== A primary key without an ordered index =====
+--echo The key is in table order and PRIMARY is not ordered.
+--let $schema_table= key_hash
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== A table declared without a primary key =====
+--echo The hidden key column is left out.
+--let $schema_table= no_key
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== TTL =====
+--let $schema_table= ttl_table
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== Ring buffer =====
+--let $schema_table= ring_table
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== Ring buffer with TTL =====
+--let $schema_table= ring_ttl_table
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== A missing table and a missing database answer as for pk-read =====
+--exec $open/schema_db/no_such_table/schema
+--echo
+--exec $open/schema_db/no_such_table/pk-read $pk_read
+--echo
+--exec $open/no_such_db/key_order/schema
+--echo
+--exec $open/no_such_db/key_order/pk-read $pk_read
+--echo
+
+--echo ===== A changed table is seen at once =====
+--echo Each step asks more often than the server has threads, and all
+--echo replies are the same.
+CREATE TABLE changing (
+  id INT NOT NULL PRIMARY KEY,
+  v  INT,
+  w  VARCHAR(10),
+  KEY by_v (v)
+) ENGINE=NDB;
+--let $schema_calls= 100
+--let $schema_table= changing
+--source suite/rdrs2/include/show_schema.inc
+--echo An index is added.
+ALTER TABLE changing ALGORITHM=INPLACE, ADD KEY by_w (w);
+--source suite/rdrs2/include/show_schema.inc
+--echo An index is replaced by one of the same name on other columns.
+DROP INDEX by_v ON changing;
+CREATE INDEX by_v ON changing (w, v);
+--source suite/rdrs2/include/show_schema.inc
+--echo The table is copied to add a column.
+ALTER TABLE changing ALGORITHM=COPY, ADD COLUMN x BIGINT NOT NULL DEFAULT 0;
+--source suite/rdrs2/include/show_schema.inc
+--echo The table is dropped and created with another definition.
+DROP TABLE changing;
+CREATE TABLE changing (
+  k VARCHAR(30) NOT NULL,
+  n INT NOT NULL,
+  PRIMARY KEY (k) USING HASH,
+  KEY by_v (n)
+) ENGINE=NDB;
+--source suite/rdrs2/include/show_schema.inc
+--echo The table is dropped.
+DROP TABLE changing;
+--exec seq $schema_calls | xargs -I{} $open/schema_db/changing/schema | perl -pe 's/\]D/]\nD/g' | sort -u
+--let $schema_calls= 1
+
+--echo ===== Database and table names are validated =====
+--let $long_name= `SELECT REPEAT('n', 65)`
+--exec $open/$long_name/key_order/schema
+--echo
+--exec $open/schema_db/$long_name/schema
+--echo
+
+--echo ===== With API keys: no key, no schema =====
+--exec $with_key/schema_db/key_order/schema
+--echo
+--exec $with_key/schema_db/key_order/pk-read $pk_read
+--echo
+
+--echo ===== MySQL authentication: SELECT on the table =====
+--let $schema_curl= $mysql_auth -u schema_table:table-pass $mysql_auth_url/schema_db
+--let $schema_table= key_order
+--source suite/rdrs2/include/show_schema.inc
+
+--echo ===== MySQL authentication: SELECT on some columns only =====
+--echo Refused as the read of a whole row is.
+--exec $mysql_auth -u schema_columns:columns-pass $mysql_auth_url/schema_db/key_order/schema
+--echo
+--exec $mysql_auth -u schema_columns:columns-pass $mysql_auth_url/schema_db/key_order/pk-read $pk_read
+--echo
+
+--echo ===== MySQL authentication: no privilege =====
+--echo The same answer for a table that exists, one that does not and a
+--echo database that does not.
+--exec $mysql_auth -u schema_nothing:nothing-pass $mysql_auth_url/schema_db/key_order/schema
+--echo
+--exec $mysql_auth -u schema_nothing:nothing-pass $mysql_auth_url/schema_db/no_such_table/schema
+--echo
+--exec $mysql_auth -u schema_nothing:nothing-pass $mysql_auth_url/no_such_db/key_order/schema
+--echo
+--exec $mysql_auth -u schema_table:table-pass $mysql_auth_url/schema_db/all_types/schema
+--echo
+--exec $mysql_auth -u schema_table:table-pass $mysql_auth_url/schema_db/no_such_table/schema
+--echo
+
+--echo ===== MySQL authentication: wrong password, no credentials =====
+--exec $mysql_auth -u schema_table:wrong-pass $mysql_auth_url/schema_db/key_order/schema
+--echo
+--exec $mysql_auth $mysql_auth_url/schema_db/key_order/schema
+--echo
+
+DROP USER 'schema_table'@'%', 'schema_columns'@'%', 'schema_nothing'@'%';
+USE test;
+DROP DATABASE schema_db;

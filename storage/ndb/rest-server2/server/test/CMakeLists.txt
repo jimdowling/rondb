@@ -323,3 +323,17 @@ TARGET_LINK_LIBRARIES(
   ${GTEST_LIBRARIES}
 )
 add_test(NAME read_window_test COMMAND read_window_test)
+
+# The column type the schema call reports for each NDB column type.
+# Cluster-free.
+NDB_ADD_EXECUTABLE(table_schema_test table_schema_test.cpp
+                   STATIC_NDBCLIENT)
+
+TARGET_LINK_LIBRARIES(
+  table_schema_test
+  gtest_main
+  ndbgeneral
+  rdrs2_lib
+  ${GTEST_LIBRARIES}
+)
+add_test(NAME table_schema_test COMMAND table_schema_test)

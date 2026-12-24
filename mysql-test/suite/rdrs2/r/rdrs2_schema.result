@@ -1,0 +1,338 @@
+===== Tables =====
+CREATE DATABASE schema_db;
+USE schema_db;
+CREATE TABLE all_types (
+c_int             INT NOT NULL,
+c_tinyint         TINYINT,
+c_tinyint_u       TINYINT UNSIGNED,
+c_boolean         BOOLEAN,
+c_smallint        SMALLINT,
+c_smallint_u      SMALLINT UNSIGNED,
+c_mediumint       MEDIUMINT,
+c_mediumint_u     MEDIUMINT UNSIGNED,
+c_int_u           INT UNSIGNED,
+c_bigint          BIGINT,
+c_bigint_u        BIGINT UNSIGNED,
+c_float           FLOAT,
+c_double          DOUBLE,
+c_decimal         DECIMAL(12,3),
+c_decimal_u       DECIMAL(20,0) UNSIGNED,
+c_char            CHAR(10) CHARACTER SET latin1,
+c_char_utf8mb4    CHAR(10) CHARACTER SET utf8mb4,
+c_varchar         VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+NOT NULL,
+c_varchar_long    VARCHAR(1000) CHARACTER SET utf8mb3,
+c_binary          BINARY(16),
+c_varbinary       VARBINARY(200),
+c_varbinary_long  VARBINARY(3000),
+c_tinytext        TINYTEXT,
+c_text            TEXT,
+c_mediumtext      MEDIUMTEXT,
+c_longtext        LONGTEXT,
+c_tinyblob        TINYBLOB,
+c_blob            BLOB,
+c_mediumblob      MEDIUMBLOB,
+c_longblob        LONGBLOB,
+c_date            DATE,
+c_time            TIME,
+c_time_3          TIME(3),
+c_datetime        DATETIME,
+c_datetime_6      DATETIME(6),
+c_timestamp       TIMESTAMP NULL,
+c_timestamp_6     TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+c_year            YEAR,
+c_bit             BIT(5),
+c_bit_64          BIT(64),
+c_enum            ENUM('a', 'b'),
+c_set             SET('x', 'y'),
+c_json            JSON,
+c_geometry        GEOMETRY,
+PRIMARY KEY (c_int)
+) ENGINE=NDB;
+Warnings:
+Warning	1681	UNSIGNED for decimal and floating point data types is deprecated and support for it will be removed in a future release.
+Warning	1287	'utf8mb3' is deprecated and will be removed in a future release. Please use utf8mb4 instead
+CREATE TABLE key_order (
+a INT NOT NULL,
+b VARCHAR(20) NOT NULL,
+c BIGINT NOT NULL,
+v INT,
+w INT,
+u INT NOT NULL,
+PRIMARY KEY (c, a, b),
+KEY by_v (v, a),
+UNIQUE KEY uniq_w (w, c),
+UNIQUE KEY uniq_u (u) USING HASH
+) ENGINE=NDB;
+CREATE TABLE key_hash (
+b INT NOT NULL,
+a INT NOT NULL,
+v INT,
+PRIMARY KEY (a, b) USING HASH
+) ENGINE=NDB;
+CREATE TABLE no_key (
+v INT,
+w VARCHAR(10)
+) ENGINE=NDB;
+CREATE TABLE ttl_table (
+id INT NOT NULL PRIMARY KEY,
+ts TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+v  INT,
+KEY ttl_index (ts)
+) ENGINE=NDB COMMENT='NDB_TABLE=TTL=3600@ts';
+CREATE TABLE ring_table (
+user_id   INT NOT NULL,
+ring_idx  INT NOT NULL DEFAULT 0,
+ring_meta VARBINARY(64),
+payload   VARCHAR(100),
+PRIMARY KEY (user_id, ring_idx)
+) ENGINE=NDB COMMENT='NDB_TABLE=MAX_ROWS_PER_PK=3@ring_idx@ring_meta';
+CREATE TABLE ring_ttl_table (
+user_id   INT NOT NULL,
+ring_idx  INT NOT NULL DEFAULT 0,
+ring_meta VARBINARY(64),
+ts        TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+payload   VARCHAR(100),
+PRIMARY KEY (user_id, ring_idx),
+KEY ttl_index (ts)
+) ENGINE=NDB
+COMMENT='NDB_TABLE=TTL=86400@ts,MAX_ROWS_PER_PK=100@ring_idx@ring_meta';
+===== MySQL users for the server with MySQL authentication =====
+CREATE USER 'schema_table'@'%' IDENTIFIED BY 'table-pass';
+CREATE USER 'schema_columns'@'%' IDENTIFIED BY 'columns-pass';
+CREATE USER 'schema_nothing'@'%' IDENTIFIED BY 'nothing-pass';
+GRANT SELECT ON schema_db.key_order TO 'schema_table'@'%';
+GRANT SELECT (a, b, c) ON schema_db.key_order TO 'schema_columns'@'%';
+
+===== One column of every type =====
+BOOLEAN is the 8 bit integer MySQL stores. ENUM and SET are "other".
+JSON and GEOMETRY are "blob".
+{"database":"schema_db","table":"all_types","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"c_int","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"c_tinyint","type":{"kind":"integer","bits":8,"unsigned":false},"nullable":true},
+  {"name":"c_tinyint_u","type":{"kind":"integer","bits":8,"unsigned":true},"nullable":true},
+  {"name":"c_boolean","type":{"kind":"integer","bits":8,"unsigned":false},"nullable":true},
+  {"name":"c_smallint","type":{"kind":"integer","bits":16,"unsigned":false},"nullable":true},
+  {"name":"c_smallint_u","type":{"kind":"integer","bits":16,"unsigned":true},"nullable":true},
+  {"name":"c_mediumint","type":{"kind":"integer","bits":24,"unsigned":false},"nullable":true},
+  {"name":"c_mediumint_u","type":{"kind":"integer","bits":24,"unsigned":true},"nullable":true},
+  {"name":"c_int_u","type":{"kind":"integer","bits":32,"unsigned":true},"nullable":true},
+  {"name":"c_bigint","type":{"kind":"integer","bits":64,"unsigned":false},"nullable":true},
+  {"name":"c_bigint_u","type":{"kind":"integer","bits":64,"unsigned":true},"nullable":true},
+  {"name":"c_float","type":{"kind":"float"},"nullable":true},
+  {"name":"c_double","type":{"kind":"double"},"nullable":true},
+  {"name":"c_decimal","type":{"kind":"decimal","precision":12,"scale":3,"unsigned":false},"nullable":true},
+  {"name":"c_decimal_u","type":{"kind":"decimal","precision":20,"scale":0,"unsigned":true},"nullable":true},
+  {"name":"c_char","type":{"kind":"string","length":10,"charset":"latin1","collation":"latin1_swedish_ci"},"nullable":true},
+  {"name":"c_char_utf8mb4","type":{"kind":"string","length":10,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true},
+  {"name":"c_varchar","type":{"kind":"string","length":100,"charset":"utf8mb4","collation":"utf8mb4_bin"},"nullable":false},
+  {"name":"c_varchar_long","type":{"kind":"string","length":1000,"charset":"utf8mb3","collation":"utf8mb3_general_ci"},"nullable":true},
+  {"name":"c_binary","type":{"kind":"binary","length":16},"nullable":true},
+  {"name":"c_varbinary","type":{"kind":"binary","length":200},"nullable":true},
+  {"name":"c_varbinary_long","type":{"kind":"binary","length":3000},"nullable":true},
+  {"name":"c_tinytext","type":{"kind":"text"},"nullable":true},
+  {"name":"c_text","type":{"kind":"text"},"nullable":true},
+  {"name":"c_mediumtext","type":{"kind":"text"},"nullable":true},
+  {"name":"c_longtext","type":{"kind":"text"},"nullable":true},
+  {"name":"c_tinyblob","type":{"kind":"blob"},"nullable":true},
+  {"name":"c_blob","type":{"kind":"blob"},"nullable":true},
+  {"name":"c_mediumblob","type":{"kind":"blob"},"nullable":true},
+  {"name":"c_longblob","type":{"kind":"blob"},"nullable":true},
+  {"name":"c_date","type":{"kind":"date"},"nullable":true},
+  {"name":"c_time","type":{"kind":"time","scale":0},"nullable":true},
+  {"name":"c_time_3","type":{"kind":"time","scale":3},"nullable":true},
+  {"name":"c_datetime","type":{"kind":"datetime","scale":0},"nullable":true},
+  {"name":"c_datetime_6","type":{"kind":"datetime","scale":6},"nullable":true},
+  {"name":"c_timestamp","type":{"kind":"timestamp","scale":0},"nullable":true},
+  {"name":"c_timestamp_6","type":{"kind":"timestamp","scale":6},"nullable":false},
+  {"name":"c_year","type":{"kind":"year"},"nullable":true},
+  {"name":"c_bit","type":{"kind":"bit","length":5},"nullable":true},
+  {"name":"c_bit_64","type":{"kind":"bit","length":64},"nullable":true},
+  {"name":"c_enum","type":{"kind":"other"},"nullable":true},
+  {"name":"c_set","type":{"kind":"other"},"nullable":true},
+  {"name":"c_json","type":{"kind":"blob"},"nullable":true},
+  {"name":"c_geometry","type":{"kind":"blob"},"nullable":true}],
+"primaryKey":["c_int"],
+"indexes":[
+  {"name":"PRIMARY","columns":["c_int"],"ordered":true,"unique":true}]} [HTTP 200]
+===== Primary key order, an ordered index, unique indexes =====
+The key is in the order of its PRIMARY KEY clause, not in table order.
+UNIQUE KEY uniq_w is an ordered index and a unique hash index;
+uniq_u, USING HASH, is only the unique hash index.
+{"database":"schema_db","table":"key_order","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"a","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"b","type":{"kind":"string","length":20,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":false},
+  {"name":"c","type":{"kind":"integer","bits":64,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"u","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false}],
+"primaryKey":["c","a","b"],
+"indexes":[
+  {"name":"PRIMARY","columns":["c","a","b"],"ordered":true,"unique":true},
+  {"name":"by_v","columns":["v","a"],"ordered":true,"unique":false},
+  {"name":"uniq_u$unique","columns":["u"],"ordered":false,"unique":true},
+  {"name":"uniq_w","columns":["w","c"],"ordered":true,"unique":false},
+  {"name":"uniq_w$unique","columns":["c","w"],"ordered":false,"unique":true}]} [HTTP 200]
+===== A primary key without an ordered index =====
+The key is in table order and PRIMARY is not ordered.
+{"database":"schema_db","table":"key_hash","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"b","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"a","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true}],
+"primaryKey":["b","a"],
+"indexes":[
+  {"name":"PRIMARY","columns":["b","a"],"ordered":false,"unique":true}]} [HTTP 200]
+===== A table declared without a primary key =====
+The hidden key column is left out.
+{"database":"schema_db","table":"no_key","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"string","length":10,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true}],
+"primaryKey":[],
+"indexes":[]} [HTTP 200]
+===== TTL =====
+{"database":"schema_db","table":"ttl_table","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"ts","type":{"kind":"timestamp","scale":6},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true}],
+"primaryKey":["id"],
+"indexes":[
+  {"name":"PRIMARY","columns":["id"],"ordered":true,"unique":true},
+  {"name":"ttl_index","columns":["ts"],"ordered":true,"unique":false}],
+"ttl":{"seconds":3600,"column":"ts"}} [HTTP 200]
+===== Ring buffer =====
+{"database":"schema_db","table":"ring_table","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"user_id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"ring_idx","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"ring_meta","type":{"kind":"binary","length":64},"nullable":true},
+  {"name":"payload","type":{"kind":"string","length":100,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true}],
+"primaryKey":["user_id","ring_idx"],
+"indexes":[
+  {"name":"PRIMARY","columns":["user_id","ring_idx"],"ordered":true,"unique":true}],
+"ring":{"maxRows":3,"slotColumn":"ring_idx","metaColumn":"ring_meta"}} [HTTP 200]
+===== Ring buffer with TTL =====
+{"database":"schema_db","table":"ring_ttl_table","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"user_id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"ring_idx","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"ring_meta","type":{"kind":"binary","length":64},"nullable":true},
+  {"name":"ts","type":{"kind":"timestamp","scale":6},"nullable":false},
+  {"name":"payload","type":{"kind":"string","length":100,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true}],
+"primaryKey":["user_id","ring_idx"],
+"indexes":[
+  {"name":"PRIMARY","columns":["user_id","ring_idx"],"ordered":true,"unique":true},
+  {"name":"ttl_index","columns":["ts"],"ordered":true,"unique":false}],
+"ttl":{"seconds":86400,"column":"ts"},
+"ring":{"maxRows":100,"slotColumn":"ring_idx","metaColumn":"ring_meta"}} [HTTP 200]
+===== A missing table and a missing database answer as for pk-read =====
+Database/Table does not exist. Database: schema_db Table: no_such_table [HTTP 404]
+Database/Table does not exist. Database: schema_db Table: no_such_table [HTTP 404]
+Database/Table does not exist. Database: no_such_db Table: key_order [HTTP 404]
+Database/Table does not exist. Database: no_such_db Table: key_order [HTTP 404]
+===== A changed table is seen at once =====
+Each step asks more often than the server has threads, and all
+replies are the same.
+CREATE TABLE changing (
+id INT NOT NULL PRIMARY KEY,
+v  INT,
+w  VARCHAR(10),
+KEY by_v (v)
+) ENGINE=NDB;
+{"database":"schema_db","table":"changing","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"string","length":10,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true}],
+"primaryKey":["id"],
+"indexes":[
+  {"name":"PRIMARY","columns":["id"],"ordered":true,"unique":true},
+  {"name":"by_v","columns":["v"],"ordered":true,"unique":false}]} [HTTP 200]
+An index is added.
+ALTER TABLE changing ALGORITHM=INPLACE, ADD KEY by_w (w);
+{"database":"schema_db","table":"changing","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"string","length":10,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true}],
+"primaryKey":["id"],
+"indexes":[
+  {"name":"PRIMARY","columns":["id"],"ordered":true,"unique":true},
+  {"name":"by_v","columns":["v"],"ordered":true,"unique":false},
+  {"name":"by_w","columns":["w"],"ordered":true,"unique":false}]} [HTTP 200]
+An index is replaced by one of the same name on other columns.
+DROP INDEX by_v ON changing;
+CREATE INDEX by_v ON changing (w, v);
+{"database":"schema_db","table":"changing","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"string","length":10,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true}],
+"primaryKey":["id"],
+"indexes":[
+  {"name":"PRIMARY","columns":["id"],"ordered":true,"unique":true},
+  {"name":"by_v","columns":["w","v"],"ordered":true,"unique":false},
+  {"name":"by_w","columns":["w"],"ordered":true,"unique":false}]} [HTTP 200]
+The table is copied to add a column.
+ALTER TABLE changing ALGORITHM=COPY, ADD COLUMN x BIGINT NOT NULL DEFAULT 0;
+{"database":"schema_db","table":"changing","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"id","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"string","length":10,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":true},
+  {"name":"x","type":{"kind":"integer","bits":64,"unsigned":false},"nullable":false}],
+"primaryKey":["id"],
+"indexes":[
+  {"name":"PRIMARY","columns":["id"],"ordered":true,"unique":true},
+  {"name":"by_v","columns":["w","v"],"ordered":true,"unique":false},
+  {"name":"by_w","columns":["w"],"ordered":true,"unique":false}]} [HTTP 200]
+The table is dropped and created with another definition.
+DROP TABLE changing;
+CREATE TABLE changing (
+k VARCHAR(30) NOT NULL,
+n INT NOT NULL,
+PRIMARY KEY (k) USING HASH,
+KEY by_v (n)
+) ENGINE=NDB;
+{"database":"schema_db","table":"changing","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"k","type":{"kind":"string","length":30,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":false},
+  {"name":"n","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false}],
+"primaryKey":["k"],
+"indexes":[
+  {"name":"PRIMARY","columns":["k"],"ordered":false,"unique":true},
+  {"name":"by_v","columns":["n"],"ordered":true,"unique":false}]} [HTTP 200]
+The table is dropped.
+DROP TABLE changing;
+Database/Table does not exist. Database: schema_db Table: changing [HTTP 404]
+===== Database and table names are validated =====
+Field validation for 'DB' failed on the 'max' tag: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn [HTTP 400]
+Field validation for 'Table' failed on the 'max' tag: nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn [HTTP 400]
+===== With API keys: no key, no schema =====
+the apikey is nil [HTTP 400]
+the apikey is nil [HTTP 400]
+===== MySQL authentication: SELECT on the table =====
+{"database":"schema_db","table":"key_order","tableId":ID,"schemaVersion":VERSION,"columns":[
+  {"name":"a","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false},
+  {"name":"b","type":{"kind":"string","length":20,"charset":"utf8mb4","collation":"utf8mb4_0900_ai_ci"},"nullable":false},
+  {"name":"c","type":{"kind":"integer","bits":64,"unsigned":false},"nullable":false},
+  {"name":"v","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"w","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":true},
+  {"name":"u","type":{"kind":"integer","bits":32,"unsigned":false},"nullable":false}],
+"primaryKey":["c","a","b"],
+"indexes":[
+  {"name":"PRIMARY","columns":["c","a","b"],"ordered":true,"unique":true},
+  {"name":"by_v","columns":["v","a"],"ordered":true,"unique":false},
+  {"name":"uniq_u$unique","columns":["u"],"ordered":false,"unique":true},
+  {"name":"uniq_w","columns":["w","c"],"ordered":true,"unique":false},
+  {"name":"uniq_w$unique","columns":["c","w"],"ordered":false,"unique":true}]} [HTTP 200]
+===== MySQL authentication: SELECT on some columns only =====
+Refused as the read of a whole row is.
+the user does not have the MySQL privileges this request needs [HTTP 401]
+the user does not have the MySQL privileges this request needs [HTTP 401]
+===== MySQL authentication: no privilege =====
+The same answer for a table that exists, one that does not and a
+database that does not.
+the user does not have the MySQL privileges this request needs [HTTP 401]
+the user does not have the MySQL privileges this request needs [HTTP 401]
+the user does not have the MySQL privileges this request needs [HTTP 401]
+the user does not have the MySQL privileges this request needs [HTTP 401]
+the user does not have the MySQL privileges this request needs [HTTP 401]
+===== MySQL authentication: wrong password, no credentials =====
+the MySQL server did not accept the user name and password [HTTP 401]
+send the user name and password of a MySQL user as HTTP Basic credentials [HTTP 401]
+DROP USER 'schema_table'@'%', 'schema_columns'@'%', 'schema_nothing'@'%';
+USE test;
+DROP DATABASE schema_db;
