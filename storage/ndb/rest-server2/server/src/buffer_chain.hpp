@@ -62,9 +62,10 @@ struct RS_BufferChain {
   /* Place the view of operation index (> 0) at the current head, or at
    * offset 0 of a fresh owner when less than start_reserve() is free.
    * need is what the operation is already known to require (the request
-   * encoder computes its upper bound before writing); when more than the
-   * reserve, it is what has to be free instead. The response side cannot
-   * know its size in advance and relies on the reserve plus rule 5. */
+   * encoder computes its upper bound before writing); the larger of the
+   * two has to be free, and a request chain has no reserve. The response
+   * side cannot know its size in advance and relies on the reserve plus
+   * rule 5. */
   RS_Status next_op_view(Uint32 index, Uint32 need = 0);
   /* Request side: the encoder wrote bytes at the view; move the head. */
   void advance(Uint32 bytes);

@@ -124,6 +124,23 @@ TEST_F(BufferChainTest, KnownNeedLargerThanTheReserveTakesANewOwner) {
   EXPECT_EQ(req_in_use(), 0);
 }
 
+/* An operation request may start wherever its known size fits. */
+TEST_F(BufferChainTest, RequestsFillABufferToItsEnd) {
+  globalConfigs.internal.startReserveOverride = 0;
+  {
+    RS_BufferChain chain(RS_BufferChain::REQ, 3);
+    ASSERT_EQ(chain.take_first().http_code, SUCCESS);
+    chain.advance(kReq - 64);
+    ASSERT_EQ(chain.next_op_view(1, 64).http_code, SUCCESS);
+    EXPECT_EQ(chain.owner_of(1), 0U);
+    chain.advance(64);
+    ASSERT_EQ(chain.next_op_view(2, 64).http_code, SUCCESS);
+    EXPECT_EQ(chain.owner_of(2), 1U);
+  }
+  globalConfigs.internal.startReserveOverride = kReserve;
+  EXPECT_EQ(req_in_use(), 0);
+}
+
 TEST_F(BufferChainTest, ContinuationsAppendAndRestartAndResetReturnBuffers) {
   {
     RS_BufferChain chain(RS_BufferChain::RESP, 3);

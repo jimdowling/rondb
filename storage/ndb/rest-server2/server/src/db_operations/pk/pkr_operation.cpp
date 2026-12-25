@@ -136,6 +136,7 @@ BatchKeyOperations::init_batch_operations(ArenaMalloc *amalloc,
     std::string_view db;
     std::string_view table;
     const NdbDictionary::Table *dict;
+    const char *all_column_names;  // made for the first read of every column
   };
   static constexpr Uint32 kTableLookups = 8;
   TableLookup table_lookups[kTableLookups];
@@ -175,9 +176,11 @@ BatchKeyOperations::init_batch_operations(ArenaMalloc *amalloc,
     const std::string_view req_db(req->DB());
     const std::string_view req_table(req->Table());
     const NdbDictionary::Table *tableDict = nullptr;
+    TableLookup *lookup = nullptr;
     for (Uint32 k = 0; k < num_table_lookups; k++) {
       if (table_lookups[k].db == req_db && table_lookups[k].table == req_table) {
-        tableDict = table_lookups[k].dict;
+        lookup = &table_lookups[k];
+        tableDict = lookup->dict;
         break;
       }
     }
@@ -225,7 +228,8 @@ BatchKeyOperations::init_batch_operations(ArenaMalloc *amalloc,
         return err;
       }
       if (num_table_lookups < kTableLookups) {
-        table_lookups[num_table_lookups++] = {req_db, req_table, tableDict};
+        lookup = &table_lookups[num_table_lookups++];
+        *lookup = {req_db, req_table, tableDict, nullptr};
       }
     }
     key_op->m_tableDict = tableDict;
@@ -238,6 +242,21 @@ BatchKeyOperations::init_batch_operations(ArenaMalloc *amalloc,
     key_op->m_num_table_columns = numColumns;
     key_op->m_num_read_columns = numReadColumns;
     key_op->m_blob_handles = nullptr;
+    key_op->m_all_column_names = nullptr;
+    if (numReadColumns == 0) {
+      const char *names = lookup != nullptr ? lookup->all_column_names : nullptr;
+      if (names == nullptr) {
+        names = all_column_names(amalloc, tableDict);
+        if (unlikely(names == nullptr)) {
+          return RS_SERVER_ERROR(std::string(
+            rdrsErrorMessage(ERROR_MEMORY_ALLOCATION_FAILURE)));
+        }
+        if (lookup != nullptr) {
+          lookup->all_column_names = names;
+        }
+      }
+      key_op->m_all_column_names = names;
+    }
     if (unlikely(numPrimaryKeys != req->PKColumnsCount())) {
       DEB_NDB_BE("numPrimaryKeys: %u, reqPKKeys: %u",
         numPrimaryKeys, req->PKColumnsCount());
@@ -1054,9 +1073,6 @@ RS_Status BatchKeyOperations::create_responses(RS_BufferChain &chain,
         return status;
       }
       rsBufferArrayManager.note_resp_retry();
-      /* addReadColumns moved the request's length; undo before the second
-       * pass rebuilds the column names. */
-      key_op->m_req.resetReadColumns();
       status = chain.restart_op_in_fresh_buffer(i);
       if (unlikely(status.http_code != SUCCESS)) {
         return status;  // 503: pool exhausted
@@ -1135,22 +1151,7 @@ RS_Status BatchKeyOperations::write_response(Uint32 i, PKRResponse *resp,
     return status;
   }
   if (req->ReadColumnsCount() == 0) {
-    DEB_NDB_BE("Build request when all columns requested");
-    Uint32 numColumns = key_op->m_num_table_columns;
-    if (unlikely(!req->addReadColumns(numColumns))) {
-      return RS_SERVER_ERROR(std::string(
-        rdrsErrorMessage(ERROR_MEMORY_ALLOCATION_FAILURE)));
-    }
-    for (Uint32 k = 0; k < numColumns; k++) {
-      const NdbDictionary::Column *read_col =
-        key_op->m_tableDict->getColumn(k);
-      if (unlikely(req->addReadColumnName(k,
-                                 read_col->getName(),
-                                 DEFAULT_DRT))) {
-        return RS_SERVER_ERROR(std::string(
-          rdrsErrorMessage(ERROR_MEMORY_ALLOCATION_FAILURE)));
-      }
-    }
+    req->setAllColumns(key_op->m_all_column_names);
   }
   /* With one transaction per operation the transaction is closed once
    * its chunk of reads completed, and its outcome is kept in m_op_error.

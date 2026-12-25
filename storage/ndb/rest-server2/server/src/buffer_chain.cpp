@@ -72,7 +72,7 @@ Uint32 RS_BufferChain::start_reserve() const {
   if (override_value != 0) {
     return override_value;
   }
-  return m_kind == REQ ? REQ_START_RESERVE : RESP_START_RESERVE;
+  return m_kind == REQ ? 0 : RESP_START_RESERVE;
 }
 
 Uint32 RS_BufferChain::remaining() const {

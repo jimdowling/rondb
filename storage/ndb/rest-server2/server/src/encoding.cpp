@@ -116,11 +116,9 @@ extern EventLogger *g_eventLogger;
  */ 
 /* Upper bound of what create_native_request writes for params: every
  * string as a length word, the bytes and a terminator, 4-aligned, plus the
- * pointer tables, plus the column-name reservation when no columns are
- * named and reserve_column_names is set. Mirrors the encoder below; limits_test only checks that the worst
- * case fits MIN_REQ_BUFFER. */
-Uint32 native_request_upper_bound(const PKReadParams &params,
-                                  bool reserve_column_names) {
+ * pointer tables. Mirrors the encoder below; limits_test only checks that
+ * the worst case fits MIN_REQ_BUFFER. */
+Uint32 native_request_upper_bound(const PKReadParams &params) {
   Uint64 total = PK_REQ_HEADER_END;
   total += align_word(ADDRESS_SIZE + params.path.db.size() + 1);
   total += align_word(ADDRESS_SIZE + params.path.table.size() + 1);
@@ -138,18 +136,14 @@ Uint32 native_request_upper_bound(const PKReadParams &params,
     for (const auto &col : params.readColumns) {
       total += align_word(ADDRESS_SIZE + col.column.size() + 1) + ADDRESS_SIZE;
     }
-  } else if (reserve_column_names) {
-    total += REQ_COLNAME_RESERVE;
   }
   return total > 0xFFFFFFFFULL ? 0xFFFFFFFFU : static_cast<Uint32>(total);
 }
 
 RS_Status create_native_request(PKReadParams &pkReadParams,
                                 RS_Buffer &view,
-                                Uint32 &consumed,
-                                bool reserve_column_names) {
-  const Uint32 bound =
-    native_request_upper_bound(pkReadParams, reserve_column_names);
+                                Uint32 &consumed) {
+  const Uint32 bound = native_request_upper_bound(pkReadParams);
   if (unlikely(bound > view.size)) {
     return CRS_Status(
       static_cast<HTTP_CODE>(drogon::HttpStatusCode::k400BadRequest),
@@ -158,7 +152,6 @@ RS_Status create_native_request(PKReadParams &pkReadParams,
        " available").c_str()).status;
   }
   Uint32 *reqBuff = reinterpret_cast<Uint32 *>(view.buffer);
-  Uint32 next_head = 0;
   Uint32 *buf = reqBuff;
   Uint32 head = PK_REQ_HEADER_END;
   Uint32 dbOffset = head;
@@ -238,30 +231,20 @@ RS_Status create_native_request(PKReadParams &pkReadParams,
         return CRS_Status(status.http_code, status.message).status;
       }
     }
-    next_head += head;
-  } else {
-    /**
-     * Need to reserve space in request buffer for column names of all
-     * table columns.
-     */
-    /* REQ_COLNAME_RESERVE is what addReadColumns and addReadColumnName
-     * write for every table column: an offset array, then per column a
-     * type word, a length word, the name and its terminator, 4-aligned.
-     * The old estimate was about 6% short of that layout (RONDB-1144);
-     * limits_test checks the two against each other. */
-    next_head += head + (reserve_column_names ? REQ_COLNAME_RESERVE : 0);
   }
   // request buffer header
   buf[PK_REQ_OP_TYPE_IDX] = (Uint32)(RDRS_PK_REQ_ID);
   buf[PK_REQ_CAPACITY_IDX] = (Uint32)(view.size);
   buf[PK_REQ_LENGTH_IDX] = (Uint32)(head);
-  consumed = next_head;
+  consumed = head;
   buf[PK_REQ_FLAGS_IDX] = (Uint32)(0);
   buf[PK_REQ_DB_IDX] = (Uint32)(dbOffset);
   buf[PK_REQ_TABLE_IDX] = (Uint32)(tableOffset);
   buf[PK_REQ_PK_COLS_IDX] = (Uint32)(pkOffset);
   buf[PK_REQ_READ_COLS_IDX] = (Uint32)(readColsOffset);
   buf[PK_REQ_OP_ID_IDX] = (Uint32)(op_id_offset);
+  buf[PK_REQ_ALL_COLS_IDX] = 0;
+  buf[PK_REQ_ALL_COLS_IDX + 1] = 0;
   return CRS_Status(static_cast<HTTP_CODE>(
     drogon::HttpStatusCode::k200OK), "OK").status;
 }
@@ -394,6 +377,8 @@ RS_Status create_native_write_request(PKReadParams &pkReadParams,
   buf[PK_REQ_READ_COLS_IDX] = (Uint32)(0);  // No read columns for write
   buf[PK_REQ_OP_ID_IDX] = (Uint32)(op_id_offset);
   buf[PK_REQ_WRITE_COLS_IDX] = (Uint32)(writeColsOffset);
+  buf[PK_REQ_ALL_COLS_IDX] = 0;
+  buf[PK_REQ_ALL_COLS_IDX + 1] = 0;
   return CRS_Status(static_cast<HTTP_CODE>(
     drogon::HttpStatusCode::k200OK), "OK").status;
 }

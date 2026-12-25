@@ -64,12 +64,10 @@ constexpr Uint32 MAX_TEXT_EXPANSION = 6;
  * id can be counted in the minimums below. */
 constexpr Uint32 MAX_OPERATION_ID_RESERVE = 4096;
 
-/* Space the request encoder reserves for column names when an operation
- * names none and every table column must be filled in later from the
- * dictionary: an offset array, then per column a type word, a length word,
- * the name and its terminator, 4-aligned. Matches what
- * PKRRequest::addReadColumns/addReadColumnName write. */
-constexpr Uint32 REQ_COLNAME_RESERVE =
+/* What the request encoder writes for an operation that names every column
+ * of the widest table: an offset array, then per column a type word, a
+ * length word, the name and its terminator, 4-aligned. */
+constexpr Uint32 MAX_REQ_COLUMN_NAMES =
     ADDRESS_SIZE + ((MAX_ATTRIBUTES_IN_TABLE + 1) * ADDRESS_SIZE) +
     (MAX_ATTRIBUTES_IN_TABLE *
      (ADDRESS_SIZE + rdrs_align4(ADDRESS_SIZE + MAX_ATTR_NAME_SIZE + 1)));
@@ -86,7 +84,7 @@ constexpr Uint32 MIN_RESP_BUFFER =
 
 /* Largest operation request: header, db and table names, the primary key
  * (count, per column two pointer words plus the name, all key bytes with a
- * length word each), the operation id, and the column-name reservation.
+ * length word each), the operation id, and the column names.
  * A key whose JSON text exceeds the NDB key limit is placed by
  * native_request_upper_bound instead. */
 constexpr Uint32 MIN_REQ_BUFFER =
@@ -97,12 +95,12 @@ constexpr Uint32 MIN_REQ_BUFFER =
       rdrs_align4(ADDRESS_SIZE + MAX_ATTR_NAME_SIZE + 1))) +
     (MAX_KEY_SIZE_IN_WORDS * 4) + (MAX_ATTRIBUTES_IN_INDEX * 2 * ADDRESS_SIZE) +
     rdrs_align4(ADDRESS_SIZE + MAX_OPERATION_ID_RESERVE + 1) +
-    REQ_COLNAME_RESERVE;
+    MAX_REQ_COLUMN_NAMES;
 
-/* A new response (or operation request) may only start in a buffer that
- * still has this much room; otherwise it goes to a fresh buffer. */
+/* A new response may only start in a buffer that still has this much room;
+ * otherwise it goes to a fresh buffer. The size of an operation request is
+ * known before it is placed, so a request needs no such reserve. */
 constexpr Uint32 RESP_START_RESERVE = MIN_RESP_BUFFER;
-constexpr Uint32 REQ_START_RESERVE = MIN_REQ_BUFFER;
 
 /* The buffer sizes: the power of two above twice the minimum, so that
  * several responses pack into one buffer. Not settings; see the design

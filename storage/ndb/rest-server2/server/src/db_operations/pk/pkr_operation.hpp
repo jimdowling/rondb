@@ -61,6 +61,8 @@ struct KeyOperation {
   Uint32 m_num_pk_columns;
   Uint32 m_num_read_columns;
   Uint32 m_num_table_columns;
+  /* The names of every column; nullptr when the request names some. */
+  const char *m_all_column_names;
   Uint8 *m_bitmap_read_columns;
   Uint8 *m_row;
   NdbTransaction *m_ndbTransaction;

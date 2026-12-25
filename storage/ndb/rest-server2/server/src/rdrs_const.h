@@ -73,7 +73,9 @@ static inline int bytes_for_ndb_str_len(int ndb_str_len) {
 #define PK_REQ_READ_COLS_IDX  7
 #define PK_REQ_OP_ID_IDX      8
 #define PK_REQ_WRITE_COLS_IDX 9
-#define PK_REQ_HEADER_END     40  // NOTE: Update this when you add / remove fields from  header
+// Address (two words) of the column names of a read of every column
+#define PK_REQ_ALL_COLS_IDX   10
+#define PK_REQ_HEADER_END     48  // NOTE: Update this when you add / remove fields from  header
 
 // Primary Key Read Response Header Indexes
 #define PK_RESP_OP_TYPE_IDX    0

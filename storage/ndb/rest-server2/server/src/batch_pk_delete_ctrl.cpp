@@ -249,9 +249,8 @@ void BatchPKDeleteCtrl::batchPKDelete(
     }
     for (Uint32 i = 0; i < noOps; i++) {
       if (i > 0) {
-        /* A delete never reads all columns: no column-name reservation. */
         status = req_chain.next_op_view(
-            i, native_request_upper_bound(reqStructs[i], false));
+            i, native_request_upper_bound(reqStructs[i]));
         if (unlikely(status.http_code != SUCCESS)) {
           setErrorResponse(req, resp, status);  // 503: pool exhausted
           callback(resp);
@@ -261,7 +260,7 @@ void BatchPKDeleteCtrl::batchPKDelete(
       RS_Buffer &view = req_chain.views()[i];
       DEB_BPK_DEL_CTRL("Request view %u: %p, size: %u", i, view.buffer, view.size);
       Uint32 consumed = 0;
-      status = create_native_request(reqStructs[i], view, consumed, false);
+      status = create_native_request(reqStructs[i], view, consumed);
       if (unlikely(static_cast<drogon::HttpStatusCode>(status.http_code) !=
           drogon::HttpStatusCode::k200OK)) {
         setErrorResponse(req, resp, status);

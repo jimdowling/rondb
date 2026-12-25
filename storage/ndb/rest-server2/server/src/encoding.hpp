@@ -35,21 +35,13 @@ struct RS_BufferChain;
 /* Encode one operation request into its view. Checks an upper bound of the
  * encoded size against the view first (RONDB-1144: the encoder itself has
  * no bounds checks) and answers 400 when it does not fit. consumed is the
- * number of bytes the view must advance by, including the reservation for
- * column names when the operation names none and reserve_column_names is
- * set. */
+ * number of bytes the view must advance by. */
 RS_Status create_native_request(PKReadParams &, RS_Buffer &view,
-                                Uint32 &consumed,
-                                bool reserve_column_names = true);
+                                Uint32 &consumed);
 /* The bound create_native_request checks against; the batch controllers
  * pass it to RS_BufferChain::next_op_view so an operation that does not
- * fit behind the previous one starts in a fresh buffer.
- * reserve_column_names: an operation that names no read columns reserves
- * room for every column name of the table, which the read path fills in
- * later (REQ_COLNAME_RESERVE). A delete never reads all columns, so its
- * controller passes false and the operation costs its own bytes only. */
-Uint32 native_request_upper_bound(const PKReadParams &,
-                                  bool reserve_column_names = true);
+ * fit behind the previous one starts in a fresh buffer. */
+Uint32 native_request_upper_bound(const PKReadParams &);
 /* The write-request encoder (batch pk-write), same contract as
  * create_native_request: bound checked first, 400 when the operation does
  * not fit its view, consumed = bytes to advance by. */

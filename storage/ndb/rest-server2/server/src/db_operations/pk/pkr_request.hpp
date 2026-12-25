@@ -23,6 +23,7 @@
 #include "src/rdrs_dal.h"
 
 #include <stdint.h>
+#include <ArenaMalloc.hpp>
 #include <NdbApi.hpp>
 
 class PKRRequest {
@@ -35,17 +36,16 @@ class PKRRequest {
   // if the request is bad then `error` contains the details
   RS_Status error;
 
-  // Is request modified. 
-  // When no read cols are specified then we build the list 
-  // of possible columns that the user can read and this
-  // information in stored in request buffer to save space. 
-  // If the request fails then we have to revert the changes 
-  // in the req buffer other wise upon retry the execution 
-  // behaviour will be different. For example, upon first 
-  // try we will see that no req columns are set but in the
-  // second retry we will see that req cols are set. 
-  bool isReqModified;
-  Uint32 oldLen;
+  /**
+   * Start of the memory that the offsets of the read columns count from:
+   * the request buffer, or the list given to setAllColumns().
+   */
+  const char *ReadColumnsBase() const;
+  /**
+   * The words of the read columns: their number, then the offset of each.
+   * nullptr when the request names none.
+   */
+  const Uint32 *ReadColumns() const;
 
   /**
    * Get offset of nth primary key/value pair
@@ -179,19 +179,18 @@ class PKRRequest {
   bool IsInvalidOp();
 
   /**
-   * Add columns when user wanted to read all columns
+   * Give a request that names no columns the names of every column, a list
+   * made by all_column_names(). The request refers to it and does not own
+   * it. The address is in the request buffer, so a PKRRequest made later
+   * from the same buffer has the names too.
    */
-  bool addReadColumns(Uint32 numReadColumns);
+  void setAllColumns(const char *names);
 
   /**
-   * Remove read columns from the req buff 
+   * Undo setAllColumns(), so that a retried read asks for every column
+   * again.
    */
-  bool resetReadColumns();
-
-  /**
-   * Add a read column name
-   */
-  bool addReadColumnName(Uint32 index, const char *name, Uint32 data_type);
+  void resetReadColumns();
 
   /**
    * Get number of write columns
@@ -245,4 +244,13 @@ class PKRRequest {
    */
   Uint32 WriteOperationType();
 };
+
+/**
+ * The names of every column of a table, laid out like the read columns of a
+ * request. The operations of a batch on the same table share one list.
+ *
+ * @return nullptr when out of memory
+ */
+const char *all_column_names(ArenaMalloc *amalloc,
+                             const NdbDictionary::Table *table);
 #endif  // STORAGE_NDB_REST_SERVER2_SERVER_SRC_DB_OPERATIONS_PK_PKR_REQUEST_HPP_

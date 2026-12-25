@@ -23,8 +23,8 @@
 #include "src/rdrs_const.h"
 #include "src/status.hpp"
 #include "my_compiler.h"
-#include "src/encoding_helper.hpp"
-#include <string_view>
+#include "src/buffer_sizes.hpp"
+#include <cstring>
 #include <EventLogger.hpp>
 
 extern EventLogger *g_eventLogger;
@@ -43,7 +43,6 @@ extern EventLogger *g_eventLogger;
 PKRRequest::PKRRequest(const RS_Buffer *request) {
   this->req = request;
   this->isInvalidOp = false;
-  this->isReqModified = false;
 }
 
 Uint32 PKRRequest::OperationType() {
@@ -126,67 +125,45 @@ Uint32 PKRRequest::PKValueLen(Uint32 index) {
   return *len_ptr;
 }
 
-Uint32 PKRRequest::ReadColumnsCount() {
-  Uint32 offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[PK_REQ_READ_COLS_IDX];
-  if (unlikely(offset == 0)) {
-    return 0;
-  } else {
-    Uint32 count =
-      (reinterpret_cast<Uint32 *>(req->buffer))[offset / ADDRESS_SIZE];
-    return count;
+const char *PKRRequest::ReadColumnsBase() const {
+  const char *all_columns;
+  memcpy(&all_columns,
+         req->buffer + PK_REQ_ALL_COLS_IDX * ADDRESS_SIZE,
+         sizeof(all_columns));
+  return all_columns != nullptr ? all_columns : req->buffer;
+}
+
+const Uint32 *PKRRequest::ReadColumns() const {
+  const char *base = ReadColumnsBase();
+  if (base != req->buffer) {
+    return reinterpret_cast<const Uint32 *>(base);
   }
+  const Uint32 offset =
+    reinterpret_cast<const Uint32 *>(base)[PK_REQ_READ_COLS_IDX];
+  return offset == 0 ? nullptr
+                     : reinterpret_cast<const Uint32 *>(base + offset);
+}
+
+// [count][rc offset1]...[rc offset n] [return type][length][name] ...
+// where an offset leads from ReadColumnsBase() to the return type.
+
+Uint32 PKRRequest::ReadColumnsCount() {
+  const Uint32 *columns = ReadColumns();
+  return columns == nullptr ? 0 : columns[0];
 }
 
 const char *PKRRequest::ReadColumnName(const Uint32 n) {
-  // [count][rc offset1]...[rc offset n] [ return type ] [ bytes ... ]
-  //   [ return type ] [ bytes ... ]
-  //                                                         
-  //          ......................................| 
-  //                         .............................................|
-
-  Uint32 offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[PK_REQ_READ_COLS_IDX];
-  // +1 for count
-  Uint32 r_offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[(offset / ADDRESS_SIZE) + 1 + n];
-  DEB_REQ("RCName:Col id: %u, offset: %u, r_offset: %u", n, offset, r_offset);
-  return req->buffer + r_offset + (ADDRESS_SIZE * 2);
+  return ReadColumnsBase() + ReadColumns()[1 + n] + (ADDRESS_SIZE * 2);
 }
 
 Uint32 PKRRequest::ReadColumnNameLen(const Uint32 n) {
-  // [count][rc offset1]...[rc offset n] [ return type ] [ bytes ... ]
-  //   [ return type ] [ bytes ... ]
-  //                                                         
-  //          ......................................| 
-  //                         .............................................|
-
-  Uint32 offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[PK_REQ_READ_COLS_IDX];
-  // +1 for count
-  Uint32 r_offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[(offset / ADDRESS_SIZE) + 1 + n];
-  const char *ptr = req->buffer + r_offset + ADDRESS_SIZE;
-  const Uint32 *len_ptr = reinterpret_cast<const Uint32*>(ptr);
-  DEB_REQ("RCLen:Colid: %u, offset: %u, r_offset: %u, len: %u",
-    n, offset, r_offset, *len_ptr);
-  return *len_ptr;
+  return reinterpret_cast<const Uint32 *>(ReadColumnsBase() +
+                                          ReadColumns()[1 + n])[1];
 }
 
 DataReturnType PKRRequest::ReadColumnReturnType(const Uint32 n) {
-  // [count][rc offset1]...[rc offset n] [ return type ] [ bytes ... ]
-  // [ return type ] [ bytes ... ]
-  //                                      ^
-  //          ............................|                                 ^
-  //                         ...............................................|
-  Uint32 offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[PK_REQ_READ_COLS_IDX];
-  // +1 for count
-  Uint32 c_offset =
-    (reinterpret_cast<Uint32 *>(req->buffer))[(offset / ADDRESS_SIZE) + 1 + n];
-  Uint32 type =
-    (reinterpret_cast<Uint32 *>(req->buffer))[c_offset / ADDRESS_SIZE];
-  return static_cast<DataReturnType>(type);
+  return static_cast<DataReturnType>(reinterpret_cast<const Uint32 *>(
+    ReadColumnsBase() + ReadColumns()[1 + n])[0]);
 }
 
 const char *PKRRequest::OperationId() {
@@ -198,54 +175,40 @@ const char *PKRRequest::OperationId() {
   }
 }
 
-bool PKRRequest::addReadColumns(Uint32 numColumns) {
-  Uint32 head = reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_LENGTH_IDX];
-  reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_READ_COLS_IDX] = head;
-  reinterpret_cast<Uint32 *>(req->buffer + head)[0] = numColumns;
-  DEB_REQ("ARCol:Num: %u, head: %u", numColumns, head);
-  Uint32 newHead = head + ((numColumns + 1) * ADDRESS_SIZE);
-  reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_LENGTH_IDX] = newHead;
-
-  // the req buffer is modified. save info for reset
-  isReqModified=true;
-  oldLen = head; 
-
-  return true;
+void PKRRequest::setAllColumns(const char *names) {
+  memcpy(req->buffer + PK_REQ_ALL_COLS_IDX * ADDRESS_SIZE, &names,
+         sizeof(names));
 }
 
-bool PKRRequest::resetReadColumns() {
-  if (isReqModified) {
-    reinterpret_cast<Uint32 *>(req->buffer + oldLen)[0] = 0; 
-    reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_LENGTH_IDX] = oldLen;
-    isReqModified=false;
-    oldLen=0;
-    return true;
-  }
-  return false; 
+void PKRRequest::resetReadColumns() {
+  setAllColumns(nullptr);
 }
 
-bool PKRRequest::addReadColumnName(Uint32 index,
-                                   const char *name,
-                                   Uint32 data_type) {
-  std::string_view name_view(name, strlen(name));
-  Uint32 col_head =
-    reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_READ_COLS_IDX];
-  Uint32 head = reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_LENGTH_IDX];
-  Uint32 *col_head_ptr = reinterpret_cast<Uint32 *>(req->buffer + col_head);
-  col_head_ptr[index + 1] = head;
-  EN_Status status = {};
-  Uint32 *head_ptr = reinterpret_cast<Uint32 *>(req->buffer + head);
-  head_ptr[0] = data_type;
-  head += ADDRESS_SIZE;
-  DEB_REQ("ARCName: id: %u, name: %s, name_len: %u, head: %u, col_head: %u",
-    index, name_view.data(), (Uint32)name_view.size(), head, col_head);
-  head = copy_str_to_buffer(name_view, (Uint32*)req->buffer, head, status);
-  if (unlikely(head == 0)) {
-    return true;
+const char *all_column_names(ArenaMalloc *amalloc,
+                             const NdbDictionary::Table *table) {
+  const Uint32 num_columns = static_cast<Uint32>(table->getNoOfColumns());
+  size_t size = (1 + num_columns) * ADDRESS_SIZE;
+  for (Uint32 i = 0; i < num_columns; i++) {
+    size += 2 * ADDRESS_SIZE +
+            rdrs_align4(strlen(table->getColumn(i)->getName()) + 1);
   }
-  DEB_REQ("ARCName: new head: %u", head);
-  reinterpret_cast<Uint32 *>(req->buffer)[PK_REQ_LENGTH_IDX] = head;
-  return false;
+  char *names = static_cast<char *>(amalloc->alloc_bytes(size, ADDRESS_SIZE));
+  if (unlikely(names == nullptr)) {
+    return nullptr;
+  }
+  Uint32 *words = reinterpret_cast<Uint32 *>(names);
+  words[0] = num_columns;
+  Uint32 head = (1 + num_columns) * ADDRESS_SIZE;
+  for (Uint32 i = 0; i < num_columns; i++) {
+    const char *name = table->getColumn(i)->getName();
+    const Uint32 length = static_cast<Uint32>(strlen(name));
+    words[1 + i] = head;
+    words[head / ADDRESS_SIZE] = DEFAULT_DRT;
+    words[head / ADDRESS_SIZE + 1] = length;
+    memcpy(names + head + 2 * ADDRESS_SIZE, name, length + 1);
+    head += 2 * ADDRESS_SIZE + rdrs_align4(length + 1);
+  }
+  return names;
 }
 
 void PKRRequest::MarkInvalidOp(RS_Status error) {

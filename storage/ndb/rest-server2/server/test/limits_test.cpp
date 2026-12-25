@@ -151,53 +151,49 @@ TEST(Limits, WorstCaseNamedColumnsRequestFitsMinReqBuffer) {
 }
 
 /*
- * The widest operation request that names no columns: the encoder reserves
- * room and the dictionary pass later fills in every table column name at
- * the maximum length. The filled-in request must still fit.
+ * A read of every column takes the room of its own names and key: the
+ * column names are added from the dictionary, outside the request buffer.
  */
-TEST(Limits, WorstCaseAllColumnsRequestFitsMinReqBuffer) {
-  const std::string db = name_of_max_length('d');
-  const std::string table = name_of_max_length('t');
+TEST(Limits, AllColumnsRequestReservesNothing) {
   PKReadParams params;
-  params.path.db = db;
-  params.path.table = table;
-  params.operationId = std::string(MAX_OPERATION_ID_RESERVE, 'o');
-  std::vector<std::string> key_names;
-  Uint32 key_bytes_left = MAX_KEY_SIZE_IN_WORDS * 4;
-  for (Uint32 i = 0; i < MAX_ATTRIBUTES_IN_INDEX; i++) {
-    key_names.push_back(name_of_max_length(static_cast<char>('a' + (i % 26))));
-    const Uint32 cols_left = MAX_ATTRIBUTES_IN_INDEX - i;
-    const Uint32 share = (key_bytes_left + cols_left - 1) / cols_left;
-    key_bytes_left -= share;
-    PKReadFilter filter;
-    filter.column = key_names.back();
-    filter.value.assign(share, 'k');
-    params.filters.push_back(filter);
-  }
-
-  std::vector<Uint32> storage(MIN_REQ_BUFFER / ADDRESS_SIZE + 1);
-  RS_Buffer buffer{reinterpret_cast<char *>(storage.data()), MIN_REQ_BUFFER};
+  params.path.db = "db";
+  params.path.table = "t";
+  PKReadFilter filter;
+  filter.column = "id";
+  filter.value.assign(4, '1');
+  params.filters.push_back(filter);
+  std::vector<Uint32> storage(256);
+  RS_Buffer view{reinterpret_cast<char *>(storage.data()), 1024};
   Uint32 consumed = 0;
-  const RS_Status status = create_native_request(params, buffer, consumed);
+  const RS_Status status = create_native_request(params, view, consumed);
   ASSERT_EQ(status.http_code, SUCCESS) << status.message;
-  EXPECT_LE(consumed, MIN_REQ_BUFFER)
-      << "encoder reservation for all column names exceeds the minimum";
+  EXPECT_LE(consumed, 128U);
 
-  PKRRequest request(&buffer);
-  ASSERT_TRUE(request.addReadColumns(MAX_ATTRIBUTES_IN_TABLE));
-  const std::string name = name_of_max_length('C');
-  for (Uint32 i = 0; i < MAX_ATTRIBUTES_IN_TABLE; i++) {
-    // addReadColumnName returns true on failure (its caller in
-    // create_response treats true as an allocation error).
-    ASSERT_FALSE(request.addReadColumnName(i, name.c_str(), DEFAULT_DRT));
+  PKRRequest request(&view);
+  EXPECT_EQ(request.ReadColumnsCount(), 0U);
+
+  NdbDictionary::Table table("t");
+  const std::string longest = name_of_max_length('c');
+  for (const char *name : {"id", "abc", longest.c_str()}) {
+    NdbDictionary::Column column(name);
+    column.setType(NdbDictionary::Column::Int);
+    column.setPrimaryKey(strcmp(name, "id") == 0);
+    ASSERT_EQ(table.addColumn(column), 0);
   }
-  EXPECT_LE(storage[PK_REQ_LENGTH_IDX], MIN_REQ_BUFFER)
-      << "filled-in column names exceed the minimum request buffer";
-  /* And the encoder's reservation must cover what was actually written,
-   * or the names overrun the next operation's request in a packed
-   * buffer. */
-  EXPECT_LE(storage[PK_REQ_LENGTH_IDX], consumed)
-      << "column-name reservation smaller than the names written";
+  ArenaMalloc arena(4096);
+  const char *names = all_column_names(&arena, &table);
+  ASSERT_NE(names, nullptr);
+  request.setAllColumns(names);
+  // The response is encoded with a request object of its own.
+  PKRRequest again(&view);
+  ASSERT_EQ(again.ReadColumnsCount(), 3U);
+  EXPECT_EQ(std::string(again.ReadColumnName(0), again.ReadColumnNameLen(0)), "id");
+  EXPECT_EQ(std::string(again.ReadColumnName(1), again.ReadColumnNameLen(1)), "abc");
+  EXPECT_EQ(std::string(again.ReadColumnName(2), again.ReadColumnNameLen(2)), longest);
+  EXPECT_EQ(again.ReadColumnReturnType(2), DEFAULT_DRT);
+  EXPECT_STREQ(again.Table(), "t");
+  again.resetReadColumns();
+  EXPECT_EQ(request.ReadColumnsCount(), 0U);
 }
 
 /*

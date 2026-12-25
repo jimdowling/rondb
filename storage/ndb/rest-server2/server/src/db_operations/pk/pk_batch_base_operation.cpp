@@ -530,9 +530,6 @@ RS_Status BaseBatchOperations::create_response(RS_BufferChain &chain) {
         return status;
       }
       rsBufferArrayManager.note_resp_retry();
-      /* addReadColumns moved the request's length; undo before the second
-       * attempt adds the column names again. */
-      key_op->m_req.resetReadColumns();
       status = chain.restart_op_in_fresh_buffer(i);
       if (unlikely(status.http_code != SUCCESS)) {
         return status;  // 503: pool exhausted
@@ -567,25 +564,6 @@ RS_Status BaseBatchOperations::write_response(Uint32 i, PKRResponse *resp,
   status = resp->SetNoOfColumns(key_op->m_num_read_columns);
   if (unlikely(status.http_code != SUCCESS)) {
     return status;
-  }
-  // For read operations with no columns specified, fill in all column names
-  if (supports_read_all_columns() && req->ReadColumnsCount() == 0) {
-    DEB_BATCH_BASE("Build request when all columns requested");
-    Uint32 numColumns = key_op->m_num_table_columns;
-    if (unlikely(!req->addReadColumns(numColumns))) {
-      return RS_SERVER_ERROR(std::string(
-        rdrsErrorMessage(ERROR_MEMORY_ALLOCATION_FAILURE)));
-    }
-    for (Uint32 k = 0; k < numColumns; k++) {
-      const NdbDictionary::Column *read_col =
-        key_op->m_tableDict->getColumn(k);
-      if (unlikely(req->addReadColumnName(k,
-                                 read_col->getName(),
-                                 DEFAULT_DRT))) {
-        return RS_SERVER_ERROR(std::string(
-          rdrsErrorMessage(ERROR_MEMORY_ALLOCATION_FAILURE)));
-      }
-    }
   }
   found = true;
   /*

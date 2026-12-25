@@ -220,7 +220,7 @@ RS_Status pk_batch_read(void *amalloc_void,
   DATA_OP_RETRY_HANDLER(
     /* Declared inside the macro body on purpose: each retry attempt gets
      * a fresh object, and ~BatchKeyOperations undoes the in-place request
-     * buffer mutations (addReadColumns) between attempts. Hoisting this
+     * buffer mutations (setAllColumns) between attempts. Hoisting this
      * out of the macro would corrupt retried batches. */
     BatchKeyOperations pkread;
     if (unlikely(progress != nullptr && orc == 0 &&
