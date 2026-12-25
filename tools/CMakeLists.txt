@@ -22,3 +22,9 @@
 # Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 
 ADD_SUBDIRECTORY(rondb-cli)
+
+# Needs Node.js and downloads npm packages, so a normal build leaves it out.
+OPTION(WITH_RONDB_DASHBOARD "Build the RonDB Dashboard web UI" OFF)
+IF(WITH_RONDB_DASHBOARD)
+  ADD_SUBDIRECTORY(rondb-dashboard)
+ENDIF()

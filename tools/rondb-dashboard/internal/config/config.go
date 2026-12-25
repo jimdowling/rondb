@@ -1,0 +1,168 @@
+/*
+   Copyright (c) 2026, 2026, Hopsworks and/or its affiliates.
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License, version 2.0,
+   as published by the Free Software Foundation.
+
+   This program is designed to work with certain software (including
+   but not limited to OpenSSL) that is licensed under separate terms,
+   as designated in a particular file or component or in included license
+   documentation.  The authors of MySQL hereby grant you an additional
+   permission to link the program and your derivative works with the
+   separately licensed software that they have either included with
+   the program or referenced in the documentation.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License, version 2.0, for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with this program; if not, write to the Free Software
+   Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
+*/
+
+// Package config reads and checks the configuration file of the dashboard.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+)
+
+// TLS says how to connect to a tier of servers. The certificate of the server
+// is always verified when TLS is enabled.
+type TLS struct {
+	Enabled bool `json:"enabled"`
+	// CAFile is a PEM file. Empty means the CAs of the system.
+	CAFile string `json:"caFile"`
+	// ServerName is verified instead of the address, which is needed when a
+	// name resolves to several servers.
+	ServerName     string `json:"serverName"`
+	ClientCertFile string `json:"clientCertFile"`
+	ClientKeyFile  string `json:"clientKeyFile"`
+}
+
+// Tier is one kind of server.
+type Tier struct {
+	// Addresses are host:port. A host that resolves to several addresses
+	// stands for one server per address.
+	Addresses []string `json:"addresses"`
+	// Expected is the number of servers there should be.
+	Expected int `json:"expected"`
+	TLS      TLS `json:"tls"`
+}
+
+type MySQL struct {
+	Tier
+	// User is the collector account, see README.md for its grants.
+	User         string `json:"user"`
+	PasswordFile string `json:"passwordFile"`
+}
+
+type DataNodes struct {
+	NodeGroups     int `json:"nodeGroups"`
+	ActiveReplicas int `json:"activeReplicas"`
+}
+
+type Config struct {
+	ClusterName string `json:"clusterName"`
+	Listen      string `json:"listen"`
+	CertFile    string `json:"certFile"`
+	KeyFile     string `json:"keyFile"`
+	// AllowPlainHTTP permits to listen without a certificate, on a loopback
+	// address only.
+	AllowPlainHTTP bool `json:"allowPlainHttp"`
+	// AllowedUsers are the MySQL accounts that may log in. Empty admits nobody.
+	AllowedUsers []string `json:"allowedUsers"`
+
+	DataNodes DataNodes `json:"dataNodes"`
+	// Management and REST are optional sources: without addresses the
+	// dashboard does not connect to them.
+	Management Tier  `json:"management"`
+	MySQL      MySQL `json:"mysql"`
+	REST       Tier  `json:"rest"`
+}
+
+// Load reads the file at path. Unknown keys are an error, so that a misspelt
+// security setting does not go unnoticed.
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c := &Config{Listen: "127.0.0.1:8480"}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, c.Validate()
+}
+
+func (c *Config) Validate() error {
+	if err := c.ValidateListen(); err != nil {
+		return err
+	}
+	if c.DataNodes.NodeGroups < 1 || c.DataNodes.ActiveReplicas < 1 {
+		return errors.New("dataNodes.nodeGroups and dataNodes.activeReplicas must be at least 1")
+	}
+	if len(c.MySQL.Addresses) == 0 {
+		return errors.New("mysql.addresses is empty: at least one MySQL server is required")
+	}
+	if c.MySQL.User == "" || c.MySQL.PasswordFile == "" {
+		return errors.New("mysql.user and mysql.passwordFile are required")
+	}
+	for name, t := range map[string]Tier{"management": c.Management, "mysql": c.MySQL.Tier, "rest": c.REST} {
+		for _, a := range t.Addresses {
+			if _, _, err := net.SplitHostPort(a); err != nil {
+				return fmt.Errorf("%s.addresses: %w", name, err)
+			}
+		}
+		if (t.TLS.ClientCertFile == "") != (t.TLS.ClientKeyFile == "") {
+			return fmt.Errorf("%s.tls: clientCertFile and clientKeyFile belong together", name)
+		}
+	}
+	return nil
+}
+
+// ValidateListen checks only what is needed to serve the UI.
+func (c *Config) ValidateListen() error {
+	if (c.CertFile == "") != (c.KeyFile == "") {
+		return errors.New("certFile and keyFile belong together")
+	}
+	if c.CertFile != "" {
+		return nil
+	}
+	if !c.AllowPlainHTTP {
+		return errors.New("no certificate configured: set certFile and keyFile, or allowPlainHttp for a loopback address")
+	}
+	host, _, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("listen: %q is not a loopback address, plain HTTP is only served on one", c.Listen)
+	}
+	return nil
+}
+
+// MayLogin reports whether the MySQL account is on the list. The collector
+// account is refused even when it is listed.
+func (c *Config) MayLogin(user string) bool {
+	if user == "" || user == c.MySQL.User {
+		return false
+	}
+	for _, u := range c.AllowedUsers {
+		if u == user {
+			return true
+		}
+	}
+	return false
+}
