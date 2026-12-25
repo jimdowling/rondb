@@ -418,6 +418,85 @@ RS_Status JSONParser::pk_parse(simdjson::padded_string_view reqBody,
   return CRS_Status::SUCCESS.status;
 }
 
+// Appends the names in a readColumns array to columns. An array that is
+// missing, null or empty names none.
+RS_Status JSONParser::parse_read_columns(
+    simdjson::simdjson_result<simdjson::ondemand::value> readColumnsVal,
+    std::vector<PKReadReadColumn> &columns) {
+  const char *currentLocation = nullptr;
+  simdjson::error_code error;
+  simdjson::ondemand::array readColumns;
+  if (unlikely(readColumnsVal.error() ==
+               simdjson::error_code::NO_SUCH_FIELD)) {
+    readColumns = {};
+  } else if (unlikely(readColumnsVal.error() != simdjson::SUCCESS)) {
+    return handle_simdjson_error(
+      readColumnsVal.error(), doc, currentLocation);
+  } else if (unlikely(readColumnsVal.is_null())) {
+    readColumns = {};
+  } else {
+    error = readColumnsVal.get(readColumns);
+    if (unlikely(error != simdjson::SUCCESS)) {
+      return handle_simdjson_error(error, doc, currentLocation);
+    } else if (unlikely(readColumns.is_empty())) {
+      readColumns = {};
+    } else {
+      for (auto readColumn : readColumns) {
+        PKReadReadColumn pkReadReadColumn;
+        simdjson::ondemand::object readColumnObj;
+        error = readColumn.get(readColumnObj);
+        if (unlikely(error != simdjson::SUCCESS)) {
+          return handle_simdjson_error(error, doc, currentLocation);
+        }
+        std::string_view column;
+        auto columnVal = readColumnObj[COLUMN];
+        if (unlikely(columnVal.error() ==
+            simdjson::error_code::NO_SUCH_FIELD)) {
+          return CRS_Status(
+          HTTP_CODE::CLIENT_ERROR,
+           "a column to read is missing a name").status;
+        } else if (unlikely(columnVal.error() != simdjson::SUCCESS)) {
+          return handle_simdjson_error(
+            columnVal.error(), doc, currentLocation);
+        } else if (unlikely(columnVal.is_null())) {
+          return CRS_Status(
+            HTTP_CODE::CLIENT_ERROR,
+             "a column to read is missing a name").status;
+        } else {
+          error = columnVal.get(column);
+          if (unlikely(error != simdjson::SUCCESS)) {
+            return handle_simdjson_error(error, doc, currentLocation);
+          }
+        }
+        if (unlikely(column.size() == 0)) {
+          return CRS_Status(
+            HTTP_CODE::CLIENT_ERROR,
+            "a column to read is missing a name").status;
+        }
+        pkReadReadColumn.column = column;
+        std::string_view dataReturnType;
+        auto dataReturnTypeVal = readColumnObj[DATA_RETURN_TYPE];
+        if (unlikely(dataReturnTypeVal.error() ==
+                     simdjson::error_code::NO_SUCH_FIELD)) {
+          dataReturnType = "";
+        } else if (unlikely(dataReturnTypeVal.error() != simdjson::SUCCESS)) {
+          return handle_simdjson_error(dataReturnTypeVal.error(), doc,
+                                       currentLocation);
+        } else if (unlikely(dataReturnTypeVal.is_null())) {
+          dataReturnType = "";
+        } else {
+          error = dataReturnTypeVal.get(dataReturnType);
+          if (unlikely(error != simdjson::SUCCESS)) {
+            return handle_simdjson_error(error, doc, currentLocation);
+          }
+        }
+        columns.emplace_back(pkReadReadColumn);
+      }
+    }
+  }
+  return CRS_Status::SUCCESS.status;
+}
+
 // Common implementation for batch parsing of pk-read and pk-delete operations.
 // The expected_request_type parameter specifies what URL suffix to expect
 // (PKREAD for "pk-read" or PKDELETE for "pk-delete").
@@ -609,75 +688,10 @@ RS_Status JSONParser::batch_parse_impl(simdjson::padded_string_view reqBody,
       reqStruct.filters.emplace_back(pkReadFilter);
     }
 
-    simdjson::ondemand::array readColumns;
-    auto readColumnsVal = bodyObject[READCOLUMNS];
-    if (unlikely(readColumnsVal.error() ==
-                 simdjson::error_code::NO_SUCH_FIELD)) {
-      readColumns = {};
-    } else if (unlikely(readColumnsVal.error() != simdjson::SUCCESS)) {
-      return handle_simdjson_error(
-        readColumnsVal.error(), doc, currentLocation);
-    } else if (unlikely(readColumnsVal.is_null())) {
-      readColumns = {};
-    } else {
-      error = readColumnsVal.get(readColumns);
-      if (unlikely(error != simdjson::SUCCESS)) {
-        return handle_simdjson_error(error, doc, currentLocation);
-      } else if (unlikely(readColumns.is_empty())) {
-        readColumns = {};
-      } else {
-        for (auto readColumn : readColumns) {
-          PKReadReadColumn pkReadReadColumn;
-          simdjson::ondemand::object readColumnObj;
-          error = readColumn.get(readColumnObj);
-          if (unlikely(error != simdjson::SUCCESS)) {
-            return handle_simdjson_error(error, doc, currentLocation);
-          }
-          std::string_view column;
-          auto columnVal = readColumnObj[COLUMN];
-          if (unlikely(columnVal.error() ==
-              simdjson::error_code::NO_SUCH_FIELD)) {
-            return CRS_Status(
-            HTTP_CODE::CLIENT_ERROR,
-             "a column to read is missing a name").status;
-          } else if (unlikely(columnVal.error() != simdjson::SUCCESS)) {
-            return handle_simdjson_error(
-              columnVal.error(), doc, currentLocation);
-          } else if (unlikely(columnVal.is_null())) {
-            return CRS_Status(
-              HTTP_CODE::CLIENT_ERROR,
-               "a column to read is missing a name").status;
-          } else {
-            error = columnVal.get(column);
-            if (unlikely(error != simdjson::SUCCESS)) {
-              return handle_simdjson_error(error, doc, currentLocation);
-            }
-          }
-          if (unlikely(column.size() == 0)) {
-            return CRS_Status(
-              HTTP_CODE::CLIENT_ERROR,
-              "a column to read is missing a name").status;
-          }
-          pkReadReadColumn.column = column;
-          std::string_view dataReturnType;
-          auto dataReturnTypeVal = readColumnObj[DATA_RETURN_TYPE];
-          if (unlikely(dataReturnTypeVal.error() ==
-                       simdjson::error_code::NO_SUCH_FIELD)) {
-            dataReturnType = "";
-          } else if (unlikely(dataReturnTypeVal.error() != simdjson::SUCCESS)) {
-            return handle_simdjson_error(dataReturnTypeVal.error(), doc,
-                                         currentLocation);
-          } else if (unlikely(dataReturnTypeVal.is_null())) {
-            dataReturnType = "";
-          } else {
-            error = dataReturnTypeVal.get(dataReturnType);
-            if (unlikely(error != simdjson::SUCCESS)) {
-              return handle_simdjson_error(error, doc, currentLocation);
-            }
-          }
-          reqStruct.readColumns.emplace_back(pkReadReadColumn);
-        }
-      }
+    status = parse_read_columns(bodyObject[READCOLUMNS],
+                                reqStruct.readColumns);
+    if (unlikely(status.http_code != SUCCESS)) {
+      return status;
     }
 
     std::string_view operationId;
@@ -697,7 +711,25 @@ RS_Status JSONParser::batch_parse_impl(simdjson::padded_string_view reqBody,
       }
     }
     reqStruct.operationId = operationId;
-    reqStructs.push_back(reqStruct);
+    reqStructs.push_back(std::move(reqStruct));
+  }
+  if (strcmp(expected_request_type, PKREAD) != 0) {
+    return CRS_Status::SUCCESS.status;
+  }
+  // The columns of every read that names none itself. Looked up after the
+  // operations, so that a request without the field is not scanned for it
+  // twice.
+  std::vector<PKReadReadColumn> shared;
+  RS_Status status = parse_read_columns(reqObject[READCOLUMNS], shared);
+  if (unlikely(status.http_code != SUCCESS)) {
+    return status;
+  }
+  if (!shared.empty()) {
+    for (PKReadParams &reqStruct : reqStructs) {
+      if (reqStruct.readColumns.empty()) {
+        reqStruct.readColumns = shared;
+      }
+    }
   }
   return CRS_Status::SUCCESS.status;
 }

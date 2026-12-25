@@ -135,9 +135,14 @@ The `relative-url` in batch operation JSON must use the correct suffix:
       "relative-url": "database/table/pk-read",
       "body": { "filters": [...], "readColumns": [...] }
     }
-  ]
+  ],
+  "readColumns": [...]
 }
 ```
+
+The optional `readColumns` beside `operations` applies to every operation that names no
+columns itself. It is authorized like a list in the operation. Without either, an operation
+reads every column of its table.
 
 **Batch Delete** (endpoint: `/<version>/batchdelete`, method: DELETE):
 ```json

@@ -54,6 +54,9 @@ class JSONParser {
   RS_Status batch_parse_impl(simdjson::padded_string_view,
                              std::vector<PKReadParams> &,
                              const char *expected_request_type);
+  RS_Status parse_read_columns(
+      simdjson::simdjson_result<simdjson::ondemand::value>,
+      std::vector<PKReadReadColumn> &);
 
  public:
   JSONParser();

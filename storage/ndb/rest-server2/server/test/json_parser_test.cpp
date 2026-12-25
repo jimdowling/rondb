@@ -114,3 +114,69 @@ TEST(JSONParser, IterateErrorOnFreshParserIsAClientError) {
     }
   }
 }
+
+namespace {
+
+// The names that each read of a batch asks for, "a,b|c": "" for every column.
+std::string columns_of_batch(const std::string &body, RS_Status *status) {
+  JSONParser parser;
+  std::vector<PKReadParams> reads;
+  *status = parse(parser,
+                  [&reads](JSONParser &p, simdjson::padded_string_view json) {
+                    return p.batch_parse(json, reads);
+                  },
+                  body);
+  std::string names;
+  for (size_t i = 0; i < reads.size(); i++) {
+    names += i == 0 ? "" : "|";
+    for (size_t k = 0; k < reads[i].readColumns.size(); k++) {
+      names += k == 0 ? "" : ",";
+      names += reads[i].readColumns[k].column;
+    }
+  }
+  return names;
+}
+
+std::string read_of(const std::string &columns) {
+  return R"({"method":"POST","relative-url":"db/t/pk-read","body":{)"
+         R"("filters":[{"column":"id","value":1}])" + columns + "}}";
+}
+
+}  // namespace
+
+TEST(JSONParser, ColumnsOfTheBatchAreThoseOfReadsThatNameNone) {
+  const std::string none = read_of("");
+  const std::string own = read_of(R"(,"readColumns":[{"column":"c"}])");
+  const std::string null_list = read_of(R"(,"readColumns":null)");
+  const std::string ops =
+      R"("operations":[)" + none + "," + own + "," + null_list + "]";
+  const std::string shared =
+      R"("readColumns":[{"column":"a"},{"column":"b"}])";
+  RS_Status status;
+  EXPECT_EQ(columns_of_batch("{" + shared + "," + ops + "}", &status),
+            "a,b|c|a,b");
+  EXPECT_EQ(status.http_code, SUCCESS) << status.message;
+  EXPECT_EQ(columns_of_batch("{" + ops + "," + shared + "}", &status),
+            "a,b|c|a,b");
+  EXPECT_EQ(status.http_code, SUCCESS) << status.message;
+  for (const char *without : {"", R"(,"readColumns":[])",
+                              R"(,"readColumns":null)", R"(,"other":{"a":[1]})"}) {
+    EXPECT_EQ(columns_of_batch("{" + ops + without + "}", &status), "|c|");
+    EXPECT_EQ(status.http_code, SUCCESS) << without << ": " << status.message;
+  }
+}
+
+TEST(JSONParser, MalformedColumnsOfTheBatchAreAClientError) {
+  for (const char *shared : {R"([{"column":""}])", R"([{"name":"a"}])",
+                             R"(["a"])", R"("a")", R"({"column":"a"})",
+                             R"([{"column":null}])", R"([{"column":1}])"}) {
+    for (const bool first : {true, false}) {
+      const std::string ops = R"("operations":[)" + read_of("") + "]";
+      const std::string field = std::string(R"("readColumns":)") + shared;
+      RS_Status status;
+      columns_of_batch(first ? "{" + field + "," + ops + "}"
+                             : "{" + ops + "," + field + "}", &status);
+      EXPECT_EQ(status.http_code, CLIENT_ERROR) << shared;
+    }
+  }
+}
