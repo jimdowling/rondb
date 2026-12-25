@@ -23,7 +23,7 @@
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 */
 
-// rondb-dashboard is a web UI that shows the state of a RonDB cluster.
+// rondb-dashboard is a web UI for a RonDB cluster.
 package main
 
 import (
@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/api"
+	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/backup"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/collector"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/config"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/demo"
@@ -66,11 +67,16 @@ func run() error {
 	demoName := flag.String("demo", "", "show a cluster that does not exist: "+strings.Join(demo.Scenarios, ", "))
 	demoListen := flag.String("demo-listen", "127.0.0.1:8480", "loopback address of the demo")
 	health := flag.Bool("health-check", false, "ask the running dashboard whether it is alive, then exit")
+	agent := flag.Bool("backup-agent", false, "list and start backups for the dashboard, over backups.socket")
+	install := flag.String("install", "", "copy this program to a path, then exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return nil
+	}
+	if *install != "" {
+		return installAt(*install)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -100,6 +106,13 @@ func run() error {
 		}
 		if *health {
 			return healthCheck(cfg)
+		}
+		if *agent {
+			a, err := backup.NewAgent(cfg)
+			if err != nil {
+				return err
+			}
+			return a.Serve(ctx)
 		}
 		if cluster, err = sources.NewLive(cfg); err != nil {
 			return err
@@ -151,6 +164,20 @@ func run() error {
 	stop()
 	wg.Wait()
 	return err
+}
+
+// installAt is for the backup agent, which needs this program in a container
+// with other tools. The image of the dashboard has no shell and no cp.
+func installAt(path string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o755)
 }
 
 // keyPair reads the certificate again when the file changes, which is how a

@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -81,6 +82,9 @@ type Config struct {
 	AllowPlainHTTP bool `json:"allowPlainHttp"`
 	// AllowedUsers are the MySQL accounts that may log in. Empty admits nobody.
 	AllowedUsers []string `json:"allowedUsers"`
+	// AdminUsers are those of AllowedUsers that may also change quotas and
+	// start backups. Empty makes the dashboard read-only.
+	AdminUsers []string `json:"adminUsers"`
 
 	DataNodes DataNodes `json:"dataNodes"`
 	// Management and REST are optional sources: without addresses the
@@ -88,6 +92,21 @@ type Config struct {
 	Management Tier  `json:"management"`
 	MySQL      MySQL `json:"mysql"`
 	REST       Tier  `json:"rest"`
+	// Backups is optional: without a socket there is no backup agent.
+	Backups Backups `json:"backups"`
+}
+
+// Backups describes the backups that a CronJob in Kubernetes makes. All but
+// Socket is only for the agent (-backup-agent).
+type Backups struct {
+	Socket    string `json:"socket"`
+	Namespace string `json:"namespace"`
+	CronJob   string `json:"cronJob"`
+	// Remote is the directory of the backups as rclone names it.
+	Remote string `json:"remote"`
+	// Location and Retention are only shown.
+	Location  string `json:"location"`
+	Retention string `json:"retention"`
 }
 
 // Load reads the file at path. Unknown keys are an error, so that a misspelt
@@ -118,6 +137,11 @@ func (c *Config) Validate() error {
 	}
 	if c.MySQL.User == "" || c.MySQL.PasswordFile == "" {
 		return errors.New("mysql.user and mysql.passwordFile are required")
+	}
+	for _, u := range c.AdminUsers {
+		if !c.MayLogin(u) {
+			return fmt.Errorf("adminUsers: %q must be in allowedUsers too", u)
+		}
 	}
 	for name, t := range map[string]Tier{"management": c.Management, "mysql": c.MySQL.Tier, "rest": c.REST} {
 		for _, a := range t.Addresses {
@@ -165,4 +189,9 @@ func (c *Config) MayLogin(user string) bool {
 		}
 	}
 	return false
+}
+
+// MayChange reports whether the account may change something.
+func (c *Config) MayChange(user string) bool {
+	return c.MayLogin(user) && slices.Contains(c.AdminUsers, user)
 }

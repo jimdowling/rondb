@@ -28,11 +28,13 @@ import { get, LoggedOut, type Me, type Page, post, setLoggedOut } from "./api";
 import { Choice, Notes } from "./components";
 import { ago } from "./format";
 import { Login } from "./login";
+import { BackupsPage } from "./pages/backups";
 import { EventsPage } from "./pages/events";
 import { HeatmapPage } from "./pages/heatmap";
 import { MySQLPage } from "./pages/mysql";
 import { NodesPage } from "./pages/nodes";
 import { OverviewPage } from "./pages/overview";
+import { QuotasPage } from "./pages/quotas";
 import { RestPage } from "./pages/rest";
 import { TablesPage } from "./pages/tables";
 import { TopologyPage } from "./pages/topology";
@@ -41,7 +43,7 @@ import { TransactionsPage } from "./pages/transactions";
 interface Route {
   path: string;
   title: string;
-  page: () => ReactNode;
+  page: (props: { me: Me }) => ReactNode;
   shown?: (me: Me) => boolean;
 }
 
@@ -67,6 +69,13 @@ const routes: { heading?: string; items: Route[] }[] = [
       { path: "heatmap", title: "Fragment heatmap", page: HeatmapPage },
       { path: "transactions", title: "Transactions", page: TransactionsPage },
       { path: "events", title: "Events", page: EventsPage, shown: (m) => m.management },
+    ],
+  },
+  {
+    heading: "Manage",
+    items: [
+      { path: "quotas", title: "Quotas and limits", page: QuotasPage, shown: (m) => m.management },
+      { path: "backups", title: "Backups", page: BackupsPage },
     ],
   },
 ];
@@ -182,7 +191,7 @@ export function App() {
       </div>
       <div>
         {me.demo && <div className="demo">Demo: this cluster does not exist, all values are simulated.</div>}
-        {Shown ? <Shown key={path} /> : <Header title="Page not found" text="Pick a page from the menu." />}
+        {Shown ? <Shown key={path} me={me} /> : <Header title="Page not found" text="Pick a page from the menu." />}
       </div>
     </div>
   );

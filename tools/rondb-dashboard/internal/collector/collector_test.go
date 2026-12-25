@@ -28,6 +28,7 @@ package collector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -628,5 +629,27 @@ func TestHistoryIsLimited(t *testing.T) {
 	}
 	if h.Append(end, many); len(h.series) > MaxSeries {
 		t.Errorf("%d series", len(h.series))
+	}
+}
+
+func TestFullQuotas(t *testing.T) {
+	_, c := newFake()
+	t0 := c.now()
+	c.quotas.At = t0
+	c.quotas.Data = &sources.QuotaSample{
+		Databases: []mgm.Quota{{Name: "a", Limits: mgm.Limits{MemoryMB: 10}}, {Name: "b", Limits: mgm.Limits{MemoryMB: 10, DiskGB: 1}}, {Name: "c", Limits: mgm.Limits{RatePerSec: 1}}},
+		Usage: []sources.DatabaseUsage{{Database: "a", Memory: 9.5 * (1 << 20)}, {Database: "b", Memory: 1 << 20, Disk: 1.2 * (1 << 30)},
+			{Database: "c", Memory: 1 << 40}, {Database: "d", Memory: 1 << 40}}}
+	f, at := c.fullQuotas()
+	if len(f) != 2 || f[0].Subject != "b disk" || f[0].Value != "120% used" || f[1].Subject != "a memory" || f[1].Severity != Info || at != t0 {
+		t.Errorf("%+v", f)
+	}
+	for i := range 20 {
+		n := fmt.Sprint("x", i)
+		c.quotas.Data.Databases = append(c.quotas.Data.Databases, mgm.Quota{Name: n, Limits: mgm.Limits{MemoryMB: 1}})
+		c.quotas.Data.Usage = append(c.quotas.Data.Usage, sources.DatabaseUsage{Database: n, Memory: 1 << 20})
+	}
+	if f, _ := c.fullQuotas(); len(f) != quotasShown+1 || f[quotasShown].Title != "12 more databases have used up their quota, or almost" {
+		t.Errorf("%d findings, %+v", len(f), f[len(f)-1])
 	}
 }

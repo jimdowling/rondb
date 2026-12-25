@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -57,19 +58,23 @@ type Cluster struct {
 	scenario string
 	start    time.Time
 	at       atomic.Pointer[time.Time] // nil: the time is now
+
+	mu     sync.Mutex
+	quotas map[mgm.Kind][]mgm.Quota
+	job    time.Time // start of the backup that was started in the UI
 }
 
 func New(scenario string) (*Cluster, error) {
 	for _, s := range Scenarios {
 		if s == scenario {
-			return &Cluster{scenario: scenario, start: time.Now().Add(-9 * 24 * time.Hour)}, nil
+			return &Cluster{scenario: scenario, start: time.Now().Add(-9 * 24 * time.Hour), quotas: demoQuotas()}, nil
 		}
 	}
 	return nil, fmt.Errorf("unknown demo %q, use one of %s", scenario, strings.Join(Scenarios, ", "))
 }
 
 func Config(listen string) *config.Config {
-	return &config.Config{ClusterName: "demo", Listen: listen, AllowPlainHTTP: true, AllowedUsers: []string{User},
+	return &config.Config{ClusterName: "demo", Listen: listen, AllowPlainHTTP: true, AllowedUsers: []string{User}, AdminUsers: []string{User}, Backups: config.Backups{Socket: "demo"},
 		DataNodes:  config.DataNodes{NodeGroups: groups, ActiveReplicas: replicas},
 		Management: config.Tier{Addresses: []string{"mgmds:1186"}, Expected: 2},
 		MySQL:      config.MySQL{Tier: config.Tier{Addresses: []string{"mysqlds:3306"}, Expected: 3}, User: "dashboard"},

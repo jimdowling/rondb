@@ -28,6 +28,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -70,5 +71,19 @@ func TestLoadRefusesUnknownKeys(t *testing.T) {
 	}
 	if _, err := Load(p); err == nil {
 		t.Error("misspelt key accepted")
+	}
+}
+
+func TestAdministratorsMustBeAbleToLogIn(t *testing.T) {
+	c := &Config{AllowedUsers: []string{"ops", "dev"}, AdminUsers: []string{"ops"}}
+	if !c.MayChange("ops") || c.MayChange("dev") || c.MayChange("") {
+		t.Error("wrong administrators")
+	}
+	p := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(p, []byte(`{"allowPlainHttp":true,"dataNodes":{"nodeGroups":1,"activeReplicas":1},"mysql":{"addresses":["m:3306"],"user":"d","passwordFile":"p"},"allowedUsers":["dev"],"adminUsers":["ops"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "adminUsers") {
+		t.Errorf("an administrator who cannot log in: %v", err)
 	}
 }

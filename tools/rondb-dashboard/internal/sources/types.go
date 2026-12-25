@@ -32,11 +32,15 @@ import (
 	"errors"
 	"time"
 
+	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/backup"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/mgm"
 )
 
 // ErrLoginRefused: MySQL did not accept the account and password.
 var ErrLoginRefused = errors.New("login refused")
+
+// ErrChanged: somebody else changed the same limits.
+var ErrChanged = errors.New("somebody else changed these limits in the meantime, look at them again")
 
 // Cluster is everything the dashboard reads. Calls block until the servers
 // answer or ctx ends. A server that does not answer is part of the result,
@@ -56,6 +60,17 @@ type Cluster interface {
 	// Listen delivers cluster log lines of one management server until it
 	// loses the connection. connected is called once events can arrive.
 	Listen(ctx context.Context, connected func(server string), event func(server, line string)) error
+	// Quotas reads the use of the databases only if usage is set or a
+	// database has a quota.
+	Quotas(ctx context.Context, usage bool) (*QuotaSample, error)
+	// ChangeQuota returns ErrChanged when the limits are not before any more.
+	// nil stands for no entry.
+	ChangeQuota(ctx context.Context, kind mgm.Kind, name string, before, after *mgm.Limits) error
+
+	Backups(ctx context.Context) (*backup.List, error)
+	// StartBackup returns the name of the job.
+	StartBackup(ctx context.Context) (string, error)
+
 	// Login returns ErrLoginRefused, or another error when no MySQL server
 	// could be asked.
 	Login(ctx context.Context, user, password string) error
@@ -362,4 +377,29 @@ type Lock struct {
 	DurationMs                          int64
 	LockNum                             int64
 	WaitingFor                          int64 // 0 when it does not wait
+}
+
+type QuotaSample struct {
+	Time      time.Time
+	Took      time.Duration
+	Databases []mgm.Quota
+	Users     []mgm.Quota
+	// UsersError is why Users is empty.
+	UsersError string
+
+	// Usage and the switches come from ndbinfo. UsageError is why they are
+	// missing.
+	Usage      []DatabaseUsage
+	UsageError string
+	// LimitsOn and LimitsOff count the data nodes by ActivateRateLimits.
+	LimitsOn, LimitsOff int
+	// MySQLUsersOff: the MySQL server does not tell the data nodes which user
+	// a transaction is of, so that limits of MySQL users have no effect.
+	MySQLUsersOff bool
+}
+
+// DatabaseUsage is in bytes, of the data node that has most of the database.
+type DatabaseUsage struct {
+	Database     string
+	Memory, Disk float64
 }

@@ -23,7 +23,7 @@
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 */
 
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Page, Ready, Severity, State, Verdict } from "./api";
 import { ago } from "./format";
 
@@ -116,8 +116,9 @@ export function Meter({ used, total, warn = 85, bad = 95, label }: { used: numbe
   );
 }
 
-/** What is missing or old on a page. Nothing when all is well. */
+/** What is missing or old on a page, or that it is still loading. Nothing when all is well. */
 export function Notes({ page, error }: { page: Page | null; error: string }) {
+  if (!page && !error) return <Empty>Loading…</Empty>;
   const stale = page?.sources.filter((s) => s.stale) ?? [];
   if (!error && !page?.notes.length && !stale.length) return null;
   return (
@@ -142,6 +143,22 @@ const sourceNames: Record<string, string> = {
   mysql: "MySQL servers",
   rest: "REST servers",
 };
+
+/** A modal dialog. The browser keeps the focus in it, and Escape closes it. */
+export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => ref.current?.showModal(), []);
+  return (
+    <dialog ref={ref} aria-labelledby={id} onClose={onClose}>
+      <h2 id={id}>{title}</h2>
+      {children}
+      <button type="button" className="close" aria-label="Close" onClick={() => ref.current?.close()}>
+        ×
+      </button>
+    </dialog>
+  );
+}
 
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="empty">{children}</p>;

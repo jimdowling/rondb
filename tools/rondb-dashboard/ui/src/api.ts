@@ -47,6 +47,9 @@ export interface Me {
   demo: boolean;
   management: boolean;
   rest: boolean;
+  /** May change limits and start backups. */
+  admin: boolean;
+  backups: boolean;
 }
 export type Severity = "critical" | "warning" | "info";
 export interface Finding {
@@ -277,6 +280,67 @@ export interface Events {
   error: string;
   configured: boolean;
 }
+
+export interface Limits {
+  memoryMb: number;
+  diskGb: number;
+  ratePerSec: number;
+  transactionRows: number;
+  transactions: number;
+  complexQueries: number;
+}
+export interface QuotaRow {
+  name: string;
+  limits: Limits;
+  set: boolean;
+  memory: number | null;
+  disk: number | null;
+  locked: boolean;
+}
+export interface Quotas extends Page {
+  databases: QuotaRow[];
+  users: QuotaRow[];
+  /** Whether the data nodes limit rates. Empty when that is not known. */
+  rateLimits: "" | "on" | "off" | "partly";
+  mysqlUsersOff: boolean;
+  maxLimit: number;
+}
+export type BackupState = "complete" | "incomplete" | "running" | "failed";
+export interface Backup {
+  id: string;
+  state: BackupState;
+  time: string;
+  bytes: number;
+  files: number;
+  schema: boolean;
+  nodes: number[];
+  missing: number[];
+  job: string;
+}
+export interface BackupJob {
+  name: string;
+  state: BackupState;
+  manual: boolean;
+  started: string;
+  finished: string | null;
+  step: string;
+  message: string;
+}
+export type Backups =
+  | { configured: false; at?: undefined; jobs?: undefined }
+  | {
+      configured: true;
+      at: string;
+      location: string;
+      retention: string;
+      schedule: string;
+      suspended: boolean;
+      last: string | null;
+      backups: Backup[];
+      jobs: BackupJob[];
+      storageError: string;
+      jobsError: string;
+    };
 
 export class LoggedOut extends Error {}
 

@@ -204,7 +204,7 @@ func evaluate(c *config.Config, s *State) (found []Finding, seen coverage) {
 				add2(l, "A link between data nodes is overloaded", "overloaded",
 					"Look at the network, and at the CPU use of the send threads. SendBufferMemory may be too small.")
 			case again && s.At.Sub(at) < reconnectWindow:
-				add2(l, "A link between data nodes was interrupted", fmt.Sprintf("%d reconnects", l.Reconnects),
+				add2(l, "A link between data nodes was interrupted", fmt.Sprintf("reconnected %d×", l.Reconnects),
 					"Look at the network between the two nodes. This is expected after a restart of one of them.")
 			}
 		}
@@ -351,7 +351,10 @@ func (c *Collector) evaluateHeld(now time.Time, s *State) ([]Finding, string) {
 	skewed, at := c.skewed()
 	newLoad := at.After(c.skewAt)
 	c.skewAt = at
-	return c.holder.evaluate(now, append(found, skewed...), seen, func(rule string) bool {
+	full, at := c.fullQuotas()
+	newQuotas := at.After(c.quotaAt)
+	c.quotaAt = at
+	return c.holder.evaluate(now, slices.Concat(found, skewed, full), seen, func(rule string) bool {
 		read := func(table string) bool { return s.NDB.At.Equal(s.At) && s.NDB.Data.Missing[table] == "" }
 		switch rule {
 		case "node-group":
@@ -370,6 +373,8 @@ func (c *Collector) evaluateHeld(now time.Time, s *State) ([]Finding, string) {
 			return s.NDB.tried
 		case "skew":
 			return newLoad
+		case "quota":
+			return newQuotas
 		}
 		return true
 	})

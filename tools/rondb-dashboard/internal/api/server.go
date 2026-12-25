@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/backup"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/collector"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/config"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/sources"
@@ -81,9 +82,12 @@ func (s *Server) Handler() http.Handler {
 		"me": s.me, "overview": s.overview, "topology": s.topology, "nodes": s.nodes,
 		"mysql": s.mysql, "rest": s.rest, "slow-scans": s.slowScans, "tables": s.tables,
 		"heatmap": s.heatmap, "transactions": s.transactions, "events": s.events,
+		"quotas": s.quotas, "backups": s.backups,
 	} {
 		mux.HandleFunc("GET /api/"+name, s.authenticated(h))
 	}
+	mux.HandleFunc("POST /api/quotas", s.change(s.setQuota))
+	mux.HandleFunc("POST /api/backups", s.change(s.startBackup))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "not found") })
 	mux.HandleFunc("/", s.static)
 	return headers(mux)
@@ -149,13 +153,48 @@ func (s *Server) authenticated(h func(*http.Request) (any, error)) http.HandlerF
 	}
 }
 
+// change is for requests that change the cluster.
+func (s *Server) change(h func(user, client string, r *http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			fail(w, http.StatusForbidden, "request from another site")
+			return
+		}
+		user := s.sessions.user(s.sessionID(r), true)
+		if user == "" {
+			fail(w, http.StatusUnauthorized, "log in first")
+			return
+		}
+		client, _, _ := net.SplitHostPort(r.RemoteAddr)
+		if !s.cfg.MayChange(user) {
+			slog.Warn("change refused", "user", user, "client", client, "path", r.URL.Path)
+			fail(w, http.StatusForbidden, "This account may only look. The administrators of the dashboard are in its configuration.")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		v, err := h(user, client, r)
+		var b badRequest
+		switch {
+		case errors.As(err, &b):
+			fail(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, sources.ErrChanged) || errors.Is(err, backup.ErrBusy):
+			fail(w, http.StatusConflict, err.Error())
+		case err != nil:
+			fail(w, http.StatusBadGateway, err.Error())
+		default:
+			reply(w, http.StatusOK, v)
+		}
+	}
+}
+
 type badRequest string
 
 func (b badRequest) Error() string { return string(b) }
 
 func (s *Server) me(r *http.Request) (any, error) {
 	return map[string]any{"user": r.Context().Value(userKey{}), "cluster": s.cfg.ClusterName, "version": s.version,
-		"demo": s.demo, "management": len(s.cfg.Management.Addresses) > 0, "rest": len(s.cfg.REST.Addresses) > 0}, nil
+		"demo": s.demo, "management": len(s.cfg.Management.Addresses) > 0, "rest": len(s.cfg.REST.Addresses) > 0,
+		"admin": s.cfg.MayChange(r.Context().Value(userKey{}).(string)), "backups": s.cfg.Backups.Socket != ""}, nil
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -273,6 +312,13 @@ func minutes(r *http.Request, def, most int) (time.Duration, error) {
 type cache struct {
 	mu      sync.Mutex
 	entries map[string]*entry
+}
+
+// drop makes the next request read again.
+func (c *cache) drop(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
 }
 
 type entry struct {

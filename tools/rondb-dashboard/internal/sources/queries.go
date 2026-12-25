@@ -73,6 +73,15 @@ var Queries = map[string]string{
 
 	"table_memory_usage": `SELECT database_name, table_name, in_memory_bytes, free_in_memory_bytes,
 		disk_memory_bytes FROM ndbinfo.table_memory_usage`,
+	// The view database_memory_usage adds up the node groups. A quota is
+	// for each data node, and the nodes of a group store the same.
+	"database_usage": "SELECT m.database_name, u.nodegroup_id, SUM(u.memory), SUM(u.disk) FROM" +
+		" (SELECT table_id, fragment_num, nodegroup_id, MAX(in_memory_bytes) memory, MAX(disk_memory_bytes) disk" +
+		" FROM ndbinfo.`ndb$table_memory_usage` GROUP BY table_id, fragment_num, nodegroup_id) u" +
+		" JOIN ndbinfo.`ndb$table_map` m ON m.table_id = u.table_id GROUP BY m.database_name, u.nodegroup_id",
+	// 687 is ActivateRateLimits
+	"config_values":    `SELECT node_id, config_value FROM ndbinfo.config_values WHERE config_param = 687`,
+	"user_rate_limits": `SELECT @@global.ndb_user_rate_limits`,
 	"table_info": `SELECT table_id, read_backup, fully_replicated, storage_type, partition_balance
 		FROM ndbinfo.table_info`,
 	// 1 and 2 are system and user tables

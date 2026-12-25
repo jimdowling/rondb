@@ -23,11 +23,12 @@
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 */
 
-// Package mgm is a client of the RonDB management server that can only read.
+// Package mgm is a client of the RonDB management server. It reads the state
+// of the nodes and the cluster log, and reads and changes quotas.
 //
 // The management protocol has no authentication and has commands that stop the
-// cluster. Only the two commands below are implemented, and there is
-// deliberately no function that sends an arbitrary command.
+// cluster. Only the commands of the functions below are implemented, and there
+// is deliberately no function that sends an arbitrary command.
 package mgm
 
 import (
@@ -130,11 +131,31 @@ func command(c net.Conn, r *bufio.Reader, request, header string) (map[string]st
 	if _, err := c.Write([]byte(request)); err != nil {
 		return nil, err
 	}
+	return readReply(r, header)
+}
+
+func readReply(r *bufio.Reader, header string) (map[string]string, error) {
 	first, err := r.ReadString('\n')
 	if err != nil {
 		return nil, err
 	}
 	first = strings.TrimSpace(first)
+	reply, err := replyLines(r)
+	if err != nil {
+		return nil, err
+	}
+	switch first {
+	case header:
+		return reply, nil
+	case "Authorization failed":
+		return nil, ErrNeedsTLS
+	case notReadyReply:
+		return nil, ErrStarting
+	}
+	return nil, fmt.Errorf("unexpected reply %q", first)
+}
+
+func replyLines(r *bufio.Reader) (map[string]string, error) {
 	reply := map[string]string{}
 	for {
 		line, err := r.ReadString('\n')
@@ -147,15 +168,7 @@ func command(c net.Conn, r *bufio.Reader, request, header string) (map[string]st
 		k, v, _ := strings.Cut(line, ":")
 		reply[k] = strings.TrimSpace(v)
 	}
-	switch first {
-	case header:
-		return reply, nil
-	case "Authorization failed":
-		return nil, ErrNeedsTLS
-	case notReadyReply:
-		return nil, ErrStarting
-	}
-	return nil, fmt.Errorf("unexpected reply %q", first)
+	return reply, nil
 }
 
 func parseStatus(reply map[string]string) ([]Node, error) {

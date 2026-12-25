@@ -34,15 +34,19 @@ import (
 	"os"
 	"sync"
 
+	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/backup"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/config"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/mgm"
 )
 
 // Live reads a running cluster.
 type Live struct {
-	mgmds *resolver
-	mysql *mysqlTier
-	rest  *restTier
+	mgmds  *resolver
+	mysql  *mysqlTier
+	rest   *restTier
+	backup *backup.Client
+
+	changing sync.Mutex // one change of a quota at a time
 }
 
 func NewLive(c *config.Config) (*Live, error) {
@@ -54,7 +58,7 @@ func NewLive(c *config.Config) (*Live, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rest: %w", err)
 	}
-	return &Live{mgmds: newResolver(c.Management), mysql: m, rest: r}, nil
+	return &Live{mgmds: newResolver(c.Management), mysql: m, rest: r, backup: backup.NewClient(c.Backups.Socket)}, nil
 }
 
 func (l *Live) Management(ctx context.Context) []ManagementServer {
@@ -106,6 +110,9 @@ func (l *Live) Login(ctx context.Context, user, password string) error {
 }
 func (l *Live) REST(ctx context.Context) []RESTServer           { return l.rest.servers(ctx) }
 func (l *Live) SlowScans(ctx context.Context) []ServerSlowScans { return l.rest.slowScans(ctx) }
+
+func (l *Live) Backups(ctx context.Context) (*backup.List, error) { return l.backup.List(ctx) }
+func (l *Live) StartBackup(ctx context.Context) (string, error)   { return l.backup.Start(ctx) }
 
 func clientTLS(t config.TLS) (*tls.Config, error) {
 	c := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.ServerName}

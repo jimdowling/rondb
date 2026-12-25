@@ -1,6 +1,6 @@
 # RonDB Dashboard
 
-A web UI that shows the state of a RonDB cluster. One binary, no database of its own, no request to any other site. It only reads: it has no function that changes the cluster.
+A web UI that shows the state of a RonDB cluster. One binary, no database of its own, no request to any other site. It reads, except that accounts in `adminUsers` can change quotas and limits and start a backup.
 
 | Page | Shows |
 |---|---|
@@ -13,6 +13,8 @@ A web UI that shows the state of a RonDB cluster. One binary, no database of its
 | Fragment heatmap | Load per fragment and node over time |
 | Transactions | Open transactions, lock waits |
 | Events | The cluster log of the management servers |
+| Quotas and limits | What a database or a user may use, and how much a database does use |
+| Backups | The backups in object storage, the latest runs, and a new one on demand. With Kubernetes only |
 
 Supported is RonDB 26.10.
 
@@ -42,7 +44,8 @@ UI development: `rondb-dashboard --demo degraded`, and `pnpm --dir ui dev` next 
   "listen": ":8480",
   "certFile": "/etc/rondb-dashboard/tls.crt",
   "keyFile": "/etc/rondb-dashboard/tls.key",
-  "allowedUsers": ["ops"],
+  "allowedUsers": ["ops", "dev"],
+  "adminUsers": ["ops"],
   "dataNodes": { "nodeGroups": 1, "activeReplicas": 2 },
   "management": { "addresses": ["mgm-1:1186", "mgm-2:1186"], "expected": 2 },
   "mysql": {
@@ -61,6 +64,8 @@ UI development: `rondb-dashboard --demo degraded`, and `pnpm --dir ui dev` next 
 | `certFile`, `keyFile` | Certificate of the dashboard, read again when the file changes |
 | `allowPlainHttp` | Serve without a certificate, on a loopback address only |
 | `allowedUsers` | MySQL accounts that may log in. Empty admits nobody |
+| `adminUsers` | Those of `allowedUsers` that may change something. Empty makes the dashboard read-only |
+| `backups` | Written by the Helm chart: `socket` of the backup agent, `namespace`, `cronJob`, `remote` (as rclone names it), `location` and `retention` |
 | `dataNodes` | Node groups and active replicas there should be |
 | `management`, `mysql`, `rest` | `addresses` as host:port, and how many servers are `expected`. A host with several addresses stands for one server each. `management` and `rest` can be left out |
 | `<tier>.tls` | `enabled`, `caFile` (default: the CAs of the system), `serverName`, `clientCertFile`, `clientKeyFile`. The certificate of the server is always verified. Not available for `management`: a management server that requires TLS is reported as such |
@@ -84,9 +89,31 @@ GRANT SELECT ON performance_schema.events_statements_summary_by_digest TO 'rondb
 
 People log in with a MySQL account in `allowedUsers`; the dashboard checks the password with a MySQL server. The privileges of that account do not matter: everyone on the list sees the statements (with values replaced), tables and transactions of every database. A session ends after 30 minutes without use and after 8 hours. When no MySQL server can be reached nobody new can log in; sessions that exist go on.
 
+## Quotas and limits
+
+The CPU time is an estimate that RonDB makes from the work: about 0.5 µs for a lookup of a small row (`*_RATE` in `Dblqh.hpp`). In a test with RonDB 26.10.3 that limit had no effect for a MySQL user, only for a database; rows per transaction worked for both.
+
+The dashboard uses the management protocol, like `DATABASE QUOTA` and `USER` in `ndb_mgm`. A change is refused when somebody else has changed the same entry since the page showed it, and is one line in the log, with the account and the values.
+
+Limits are for each data node: the page compares them with the node that has most of a database.
+
+| Limit | For | Enforced |
+|---|---|---|
+| Memory, disk | database | Writes fail (error 239) from 115% of the quota on, until the use is down to 105%. Whole pages count |
+| Rows per transaction | database, user | Error 247 |
+| Parallel transactions | database | Error 248 |
+| CPU time per second | database, user | With `ActivateRateLimits=1` in the configuration of the data nodes |
+
+Limits of a user need clients that send the user: MySQL servers with `ndb-user-rate-limits`, REST servers with `RateLimit.Enable`, where the user is the part of the API key before the dot. With `RateLimit.FullAPIKey` it is the whole key: such an entry is shown without the secret, and cannot be changed here. RonDB also stores a limit on parallel complex queries, which has no effect; the dashboard keeps its value and does not offer it.
+
+## Backups
+
+`rondb-dashboard -backup-agent` is a second process, in a container with `kubectl` and `rclone`. It lists the backups and creates a Job from the CronJob of the Helm chart. The web server asks it over a unix socket, and has neither the Kubernetes token nor the credentials of the object storage. `-install <path>` copies the program into that container. The dashboard cannot restore or delete backups.
+
 ## How it measures
 
 - Every 10 seconds: node states, memory, logs, CPU, links, coordinator counters, REST metrics. Kept for 1 hour in memory.
+- Every 30 seconds: quotas, for the Overview.
 - Every 60 seconds: operations per fragment. Kept for 6 hours.
 - When a page asks: statements, tables, transactions, lock waits, slow scans. Equal requests share one query for 5 seconds.
 - A sample that takes longer than 2 seconds doubles its interval, up to 10 minutes.

@@ -40,6 +40,7 @@ import (
 
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/collector"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/demo"
+	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/mgm"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/sources"
 )
 
@@ -89,7 +90,7 @@ func get(t *testing.T, h *httptest.Server, path string, c *http.Cookie) (int, ma
 	return resp.StatusCode, v
 }
 
-var dataPages = []string{"me", "overview", "topology", "nodes", "mysql", "rest", "slow-scans", "tables", "heatmap", "transactions", "events"}
+var dataPages = []string{"me", "overview", "topology", "nodes", "mysql", "rest", "slow-scans", "tables", "heatmap", "transactions", "events", "quotas", "backups"}
 
 func TestEveryPageNeedsALogin(t *testing.T) {
 	_, h := newServer(t, "healthy")
@@ -301,5 +302,128 @@ func TestMergeStatements(t *testing.T) {
 	}
 	if m := mergeStatements(all, "a"); len(m) != 1 || m[0].Count != 10 {
 		t.Errorf("%+v", m)
+	}
+}
+
+func post(t *testing.T, h *httptest.Server, path, origin, body string, c *http.Cookie) (int, map[string]any) {
+	t.Helper()
+	r, _ := http.NewRequest("POST", h.URL+path, strings.NewReader(body))
+	r.Header.Set("Origin", origin)
+	if c != nil {
+		r.AddCookie(c)
+	}
+	resp, err := h.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var v map[string]any
+	json.NewDecoder(resp.Body).Decode(&v)
+	return resp.StatusCode, v
+}
+
+func limitsOf(t *testing.T, h *httptest.Server, c *http.Cookie, kind, name string) any {
+	t.Helper()
+	_, v := get(t, h, "/api/quotas", c)
+	for _, x := range v[kind].([]any) {
+		if r := x.(map[string]any); r["name"] == name {
+			return r["limits"].(map[string]any)["ratePerSec"]
+		}
+	}
+	return nil
+}
+
+func TestOnlyAdministratorsChangeSomething(t *testing.T) {
+	s, h := newServer(t, "healthy")
+	c := login(t, h, h.URL, demo.User, demo.Password).Cookies()[0]
+	const create = `{"kind":"user","name":"ann","before":null,"after":{"ratePerSec":5}}`
+	for _, p := range []struct{ path, body string }{{"/api/quotas", create}, {"/api/backups", ""}} {
+		if code, _ := post(t, h, p.path, h.URL, p.body, nil); code != http.StatusUnauthorized {
+			t.Errorf("%s without a session: %d", p.path, code)
+		}
+		if code, _ := post(t, h, p.path, "https://evil.example", p.body, c); code != http.StatusForbidden {
+			t.Errorf("%s from another site: %d", p.path, code)
+		}
+		s.cfg.AdminUsers = nil
+		if code, _ := post(t, h, p.path, h.URL, p.body, c); code != http.StatusForbidden {
+			t.Errorf("%s by a reader: %d", p.path, code)
+		}
+		if _, me := get(t, h, "/api/me", c); me["admin"] != false {
+			t.Error("a reader is shown the controls")
+		}
+		s.cfg.AdminUsers = []string{demo.User}
+	}
+	if limitsOf(t, h, c, "users", "ann") != nil {
+		t.Error("a refused change was made")
+	}
+}
+
+func TestChangeLimits(t *testing.T) {
+	_, h := newServer(t, "healthy")
+	c := login(t, h, h.URL, demo.User, demo.Password).Cookies()[0]
+	for _, step := range []struct {
+		name, body string
+		code       int
+		rate       any
+	}{
+		{"create", `{"kind":"user","name":"ann","before":null,"after":{"ratePerSec":5}}`, 200, 5.0},
+		{"create again", `{"kind":"user","name":"ann","before":null,"after":{"ratePerSec":6}}`, 409, 5.0},
+		{"change what is not so any more", `{"kind":"user","name":"ann","before":{"ratePerSec":4},"after":{"ratePerSec":6}}`, 409, 5.0},
+		{"change", `{"kind":"user","name":"ann","before":{"ratePerSec":5},"after":{"ratePerSec":7}}`, 200, 7.0},
+		{"no limits is not a removal", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{}}`, 400, 7.0},
+		{"neither", `{"kind":"user","name":"ann","before":{"ratePerSec":7}}`, 400, 7.0},
+		{"both", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"ratePerSec":1},"remove":true}`, 400, 7.0},
+		{"unknown field", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"rate":1}}`, 400, 7.0},
+		{"negative", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"ratePerSec":-1}}`, 400, 7.0},
+		{"the value that means unchanged", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"ratePerSec":4294967040}}`, 400, 7.0},
+		{"memory of a user", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"memoryMb":1}}`, 400, 7.0},
+		{"transactions of a user", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"transactions":1}}`, 400, 7.0},
+		{"complex queries", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"ratePerSec":7,"complexQueries":1}}`, 400, 7.0},
+		{"more than one value", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"after":{"ratePerSec":1}} {}`, 400, 7.0},
+		{"kind", `{"kind":"x","name":"ann","before":null,"after":{"ratePerSec":1}}`, 400, 7.0},
+		{"name", `{"kind":"user","name":"ann\nstop all","before":null,"after":{"ratePerSec":1}}`, 400, 7.0},
+		{"large", `{"kind":"user","name":"` + strings.Repeat("a", 5000) + `"}`, 400, 7.0},
+		{"remove", `{"kind":"user","name":"ann","before":{"ratePerSec":7},"remove":true}`, 200, nil},
+	} {
+		if code, v := post(t, h, "/api/quotas", h.URL, step.body, c); code != step.code {
+			t.Errorf("%s: %d %v", step.name, code, v)
+		}
+		if rate := limitsOf(t, h, c, "users", "ann"); rate != step.rate {
+			t.Errorf("%s: the rate is %v", step.name, rate)
+		}
+	}
+}
+
+func TestAPIKeysAreNotShown(t *testing.T) {
+	_, h := newServer(t, "healthy")
+	s, _ := newServer(t, "healthy")
+	const secret = "s_-!short"
+	key := "AbCdEfGh12345678." + secret
+	if err := s.cluster.ChangeQuota(context.Background(), mgm.User, key, nil, &mgm.Limits{RatePerSec: 1}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.quotas(httptest.NewRequest("GET", "/", nil))
+	b, _ := json.Marshal(v)
+	if err != nil || strings.Contains(string(b), secret) || !strings.Contains(string(b), `"AbCdEfGh12345678.***"`) {
+		t.Errorf("%s %v", b, err)
+	}
+	c := login(t, h, h.URL, demo.User, demo.Password).Cookies()[0]
+	if code, _ := post(t, h, "/api/quotas", h.URL, `{"kind":"user","name":"`+key+`","before":null,"after":{"ratePerSec":1}}`, c); code != http.StatusBadRequest {
+		t.Errorf("a key as a name: %d", code)
+	}
+}
+
+func TestStartBackup(t *testing.T) {
+	_, h := newServer(t, "healthy")
+	c := login(t, h, h.URL, demo.User, demo.Password).Cookies()[0]
+	code, v := post(t, h, "/api/backups", h.URL, "", c)
+	if code != http.StatusOK || v["job"] == "" {
+		t.Fatalf("%d %v", code, v)
+	}
+	if code, _ := post(t, h, "/api/backups", h.URL, "", c); code != http.StatusConflict {
+		t.Errorf("a second one: %d", code)
+	}
+	if _, l := get(t, h, "/api/backups", c); l["jobs"].([]any)[0].(map[string]any)["state"] != "running" {
+		t.Errorf("%v", l["jobs"])
 	}
 }

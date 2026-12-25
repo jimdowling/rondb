@@ -110,6 +110,7 @@ type Collector struct {
 	lat     *latencies
 	heat    *heat
 	events  *events
+	quotas  Source[sources.QuotaSample]
 
 	// Only used by the sampling goroutine.
 	rates       *rates
@@ -117,6 +118,7 @@ type Collector struct {
 	reconnected map[linkKey]time.Time
 	holder      *holder
 	skewAt      time.Time
+	quotaAt     time.Time
 	pace        pace
 	nextNDB     time.Time
 	// ndbValues fill the samples between two readings of ndbinfo when these
@@ -140,6 +142,9 @@ func (c *Collector) Prefill(ctx context.Context, d time.Duration, clock func(tim
 	for i := 0; at.Before(end); i++ {
 		clock(at)
 		c.Sample(ctx)
+		if i%int(quotaInterval/Interval) == 0 {
+			c.SampleQuotas(ctx)
+		}
 		if i%int(heatInterval/Interval) == 0 {
 			c.SampleFragments(ctx)
 		}
@@ -157,6 +162,7 @@ func (c *Collector) Run(ctx context.Context) {
 	wg.Go(func() { c.runFragments(ctx) })
 	if len(c.cfg.Management.Addresses) > 0 {
 		wg.Go(func() { c.runEvents(ctx) })
+		wg.Go(func() { c.runQuotas(ctx) })
 	}
 	t := time.NewTicker(Interval)
 	defer t.Stop()

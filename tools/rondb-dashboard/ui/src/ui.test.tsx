@@ -23,12 +23,13 @@
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { useApi } from "./api";
+import { type Me, useApi } from "./api";
 import { Notes, Pips, Status, Table } from "./components";
 import { bytes, duration, millis, num, percent } from "./format";
 import { heatColor } from "./pages/heatmap";
+import { NO_LIMITS, QuotasPage, readLimits } from "./pages/quotas";
 
 afterEach(cleanup);
 
@@ -85,6 +86,8 @@ test("missing data is named, and nothing is shown when all is well", () => {
   const page = { at: "", notes: [], sources: [{ name: "rest", at: null, stale: false }] };
   const { container, rerender } = render(<Notes page={page} error="" />);
   expect(container.textContent).toBe("");
+  rerender(<Notes page={null} error="" />);
+  expect(container.textContent).toBe("Loading…");
   rerender(<Notes page={{ ...page, sources: [{ name: "rest", at: null, stale: true }] }} error="" />);
   expect(container.textContent).toContain("REST servers: last answer never");
 });
@@ -106,5 +109,41 @@ test("a filter that fails does not show the result of the one before", async () 
   expect(await screen.findByText("all servers /")).toBeTruthy();
   rerender(<Page path="mysql?server=b" />);
   expect(await screen.findByText("null / b does not answer")).toBeTruthy();
+  vi.unstubAllGlobals();
+});
+
+test("the form of the limits", () => {
+  const before = { ...NO_LIMITS, ratePerSec: 5, complexQueries: 3 };
+  expect(readLimits({ memoryMb: " 100 ", ratePerSec: "" }, 1000, before)).toEqual({ ...NO_LIMITS, memoryMb: 100, complexQueries: 3 });
+  expect(readLimits({ memoryMb: "1001" }, 1000)).toBe("Memory: the largest value is 1,000.");
+  for (const bad of ["-1", "1.5", "1e3", "x"]) expect(readLimits({ memoryMb: bad }, 1000)).toContain("enter a whole number");
+});
+
+test("an administrator removes limits only after a question, a reader has no controls", async () => {
+  // jsdom has no modal dialogs
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  const sent: unknown[] = [];
+  const row = { name: "shop", limits: { ...NO_LIMITS, memoryMb: 100 }, set: true, memory: 1, disk: 0, locked: false };
+  const page = { at: "", notes: [], sources: [], databases: [row, { ...row, name: "locked", locked: true }], users: [], rateLimits: "off", mysqlUsersOff: true, maxLimit: 1000 };
+  vi.stubGlobal("fetch", (_: string, init?: RequestInit) => {
+    if (init?.method === "POST") sent.push(JSON.parse(String(init.body)));
+    return Promise.resolve(new Response(JSON.stringify(page)));
+  });
+  const me = { user: "a", admin: true } as Me;
+  const { unmount } = render(<QuotasPage me={me} />);
+  fireEvent.click(await screen.findByLabelText("Change the limits of shop"));
+  expect(screen.queryByLabelText("Change the limits of locked")).toBeNull();
+  fireEvent.change(screen.getByLabelText(/^Memory \(MiB\)/), { target: { value: "" } });
+  fireEvent.click(screen.getByText("Save"));
+  expect(sent).toEqual([]);
+  fireEvent.click(screen.getByText("Remove the limits"));
+  await waitFor(() => expect(sent).toEqual([{ kind: "database", name: "shop", before: row.limits, after: null, remove: true }]));
+  unmount();
+  render(<QuotasPage me={{ ...me, admin: false }} />);
+  await screen.findByText("shop");
+  expect(screen.queryByText("Change")).toBeNull();
+  expect(screen.queryByText("Add a database")).toBeNull();
   vi.unstubAllGlobals();
 });
