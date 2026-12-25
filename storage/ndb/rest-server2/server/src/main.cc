@@ -80,6 +80,7 @@ constexpr const char* const usageHelp =
 #include <sys/errno.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <csignal>
@@ -961,6 +962,15 @@ int main(int argc, char *argv[]) {
      * connection callback before.  drogon 1.9.14 passed it to the listener
      * only on Linux (extra/drogon-listener-callbacks-non-linux.patch). */
     drogon::app().setConnectionCallback(ronsql_connection_event);
+    /* Without TCP_NODELAY the first reply on a new TLS 1.3 connection waits
+     * about 40 ms.  OpenSSL sends its session tickets after the handshake in
+     * small segments; a client that sent its request before they arrived
+     * acknowledges them only when its delayed-ACK timer fires, and until
+     * then Nagle's algorithm holds the reply back. */
+    drogon::app().setAfterAcceptSockOptCallback([](int fd) {
+      int on = 1;
+      (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+    });
 
     // Install Internal.MaxHttpReqSize as the HTTP server's client body
     // limit.  Without this, drogon's built-in 1 MB default silently
