@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 
 #include <NdbMutex.h>
+#include <mysql/strings/dtoa.h>
 
 #include <atomic>
 #include <cfloat>
@@ -162,6 +163,58 @@ TEST(FloatFormatTest, DoubleTextReadsBackAsSameValue) {
   }
   EXPECT_EQ(wrong, 0u) << wrong << " of " << checked
                        << " doubles did not read back; first: " << first_wrong;
+}
+
+/* my_gcvt() is what SELECT prints with. */
+std::string select_text(double d) {
+  char text[FLOATING_POINT_BUFFER + 1];
+  return std::string(text, my_gcvt(d, MY_GCVT_ARG_DOUBLE,
+                                   FLOATING_POINT_BUFFER, text, nullptr));
+}
+
+TEST(FloatFormatTest, DoubleEqualsMyGcvt) {
+  std::vector<double> values = {0.0, DBL_MAX, DBL_MIN, DBL_TRUE_MIN, DBL_EPSILON};
+  /* Where the layout changes: every decimal exponent, with few digits and
+   * with all of them. */
+  for (int exponent = -323; exponent <= 308; exponent++) {
+    for (const char *digits : {"1", "1.5", "9.99", "1.2345678901234567"}) {
+      const double d =
+          strtod((digits + ("e" + std::to_string(exponent))).c_str(), nullptr);
+      if (std::isfinite(d)) {
+        values.push_back(d);
+      }
+    }
+  }
+  /* The gap to the next double changes at a power of two. */
+  for (int exponent = -1074; exponent <= 1023; exponent++) {
+    const double d = std::ldexp(1.0, exponent);
+    values.insert(values.end(), {d, std::nextafter(d, 0.0),
+                                 std::nextafter(d, DBL_MAX)});
+  }
+  std::mt19937_64 gen(1203);
+  for (int i = 0; i < 1000000; i++) {
+    const uint64_t bits = gen();
+    double d;
+    memcpy(&d, &bits, sizeof(d));
+    if (std::isfinite(d)) {
+      values.push_back(d);
+    }
+    /* Amounts, ratios and whole numbers up to 2^63. */
+    values.push_back(static_cast<double>(bits % 100000000) / 100);
+    values.push_back(static_cast<double>(bits) / 18446744073709551616.0);
+    values.push_back(static_cast<double>(bits >> (1 + i % 63)));
+  }
+  uint64_t wrong = 0;
+  for (double value : values) {
+    for (double d : {value, -value}) {
+      const std::string expected = select_text(d);
+      const std::string text = double_text(d);
+      if (text != expected && wrong++ < 10) {
+        ADD_FAILURE() << text << " instead of " << expected;
+      }
+    }
+  }
+  EXPECT_EQ(wrong, 0u) << "of " << 2 * values.size();
 }
 
 TEST(FloatFormatTest, NonFiniteKeepsStreamText) {

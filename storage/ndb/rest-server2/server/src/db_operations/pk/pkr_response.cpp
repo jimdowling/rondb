@@ -28,6 +28,7 @@
 #include <sql_string.h>
 #include <decimal_utils.hpp>
 #include <my_time.h>
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -312,31 +313,97 @@ RS_Status PKRResponse::Append_i32(Int32 num) {
 
 namespace {
 /*
- * Writes to buf, which must hold FLOATING_POINT_BUFFER + 1 bytes, the text
- * MySQL's SELECT returns for a DOUBLE or FLOAT column
- * (Protocol_text::store_double / store_float): the shortest text that
- * reads back as the same double, and 6 significant digits for a float.
- * Returns its length. my_gcvt() prints "0" for NaN and infinity, so those
- * are printed with "%g" ("inf", "-inf", "nan").
+ * These write the text MySQL's SELECT returns for a DOUBLE or FLOAT column
+ * (Protocol_text::store_double / store_float) to buf, which must hold
+ * FLOATING_POINT_BUFFER + 1 bytes, and return its length. SELECT prints NaN
+ * and infinity as "0"; here they are "inf", "-inf" and "nan".
  */
-size_t floating_point_text(double num, my_gcvt_arg_type type, char *buf) {
+size_t non_finite_text(double num, char *buf) {
+  return static_cast<size_t>(
+      snprintf(buf, FLOATING_POINT_BUFFER + 1, "%g", num));
+}
+
+/* 6 significant digits. */
+size_t float_text(float num, char *buf) {
   if (!std::isfinite(num)) {
-    return static_cast<size_t>(
-        snprintf(buf, FLOATING_POINT_BUFFER + 1, "%g", num));
+    return non_finite_text(num, buf);
   }
-  return my_gcvt(num, type, FLOATING_POINT_BUFFER, buf, nullptr);
+  return my_gcvt(num, MY_GCVT_ARG_FLOAT, FLOATING_POINT_BUFFER, buf, nullptr);
+}
+
+/*
+ * The shortest text that reads back as the same double: the digits of
+ * std::to_chars, several times faster than my_gcvt(), in the layout of
+ * my_gcvt(). float_format_test compares the two.
+ */
+size_t double_text(double num, char *buf) {
+  if (!std::isfinite(num)) {
+    return non_finite_text(num, buf);
+  }
+  char sci[32];  // "-d.dddddddddddddddde-ddd" is 24
+  const char *const sci_end =
+      std::to_chars(sci, sci + sizeof(sci), num, std::chars_format::scientific)
+          .ptr;
+  const char *src = sci;
+  char *dst = buf;
+  if (*src == '-') {
+    *dst++ = *src++;
+  }
+  char digits[17];
+  int len = 0;
+  for (; *src != 'e'; src++) {
+    if (*src != '.') {
+      digits[len++] = *src;
+    }
+  }
+  src++;
+  const bool negative_exponent = *src++ == '-';
+  int exponent = 0;
+  for (; src < sci_end; src++) {
+    exponent = exponent * 10 + (*src - '0');
+  }
+  if (negative_exponent) {
+    exponent = -exponent;
+  }
+
+  const int point = exponent + 1;  // digits before the decimal point
+  if (point > -MAX_DECPT_FOR_F_FORMAT &&
+      (point <= MAX_DECPT_FOR_F_FORMAT || len > point)) {
+    if (point <= 0) {
+      *dst++ = '0';
+      *dst++ = '.';
+      dst = std::fill_n(dst, -point, '0');
+      dst = std::copy_n(digits, len, dst);
+    } else if (point < len) {
+      dst = std::copy_n(digits, point, dst);
+      *dst++ = '.';
+      dst = std::copy_n(digits + point, len - point, dst);
+    } else {
+      dst = std::copy_n(digits, len, dst);
+      dst = std::fill_n(dst, point - len, '0');
+    }
+  } else {
+    *dst++ = digits[0];
+    if (len > 1) {
+      *dst++ = '.';
+      dst = std::copy_n(digits + 1, len - 1, dst);
+    }
+    *dst++ = 'e';
+    dst = std::to_chars(dst, dst + 4, exponent).ptr;
+  }
+  return static_cast<size_t>(dst - buf);
 }
 }  // namespace
 
 RS_Status PKRResponse::Append_f32(float num) {
   char text[FLOATING_POINT_BUFFER + 1];
-  size_t len = floating_point_text(num, MY_GCVT_ARG_FLOAT, text);
+  size_t len = float_text(num, text);
   return this->SetColumnData(text, RDRS_FLOAT_DATATYPE, len);
 }
 
 RS_Status PKRResponse::Append_d64(double num) {
   char text[FLOATING_POINT_BUFFER + 1];
-  size_t len = floating_point_text(num, MY_GCVT_ARG_DOUBLE, text);
+  size_t len = double_text(num, text);
   return this->SetColumnData(text, RDRS_FLOAT_DATATYPE, len);
 }
 

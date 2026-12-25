@@ -30,6 +30,7 @@
 #include "error_response.hpp"
 #include "metrics.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <drogon/HttpTypes.h>
@@ -53,6 +54,60 @@ extern EventLogger *g_eventLogger;
 #define DEB_BPK_CTRL(...) do { } while (0)
 #endif
 
+namespace {
+
+// The operations of a batch usually name the same columns, so a list equal
+// to the previous one is neither validated nor authorized again.
+bool same_column_names(const PKReadParams &a, const PKReadParams &b) {
+  return std::equal(a.readColumns.begin(), a.readColumns.end(),
+                    b.readColumns.begin(), b.readColumns.end(),
+                    [](const PKReadReadColumn &x, const PKReadReadColumn &y) {
+                      return x.column == y.column;
+                    }) &&
+         std::equal(a.filters.begin(), a.filters.end(),
+                    b.filters.begin(), b.filters.end(),
+                    [](const PKReadFilter &x, const PKReadFilter &y) {
+                      return x.column == y.column;
+                    });
+}
+
+// What the operations of a batch read from one table: the whole row if one
+// of them names no read columns, otherwise their read and filter columns.
+struct TableColumns {
+  bool whole_row = false;
+  const PKReadParams *last_added = nullptr;
+  std::vector<std::string_view> columns;
+};
+
+using TableAccesses =
+  std::map<std::pair<std::string_view, std::string_view>, TableColumns>;
+
+// The result points into reqStructs.
+TableAccesses table_accesses_of(const std::vector<PKReadParams> &reqStructs) {
+  TableAccesses table_accesses;
+  for (const PKReadParams &reqStruct : reqStructs) {
+    TableColumns &access =
+      table_accesses[{reqStruct.path.db, reqStruct.path.table}];
+    if (reqStruct.readColumns.empty()) {
+      access.whole_row = true;
+      continue;
+    }
+    if (access.last_added != nullptr &&
+        same_column_names(*access.last_added, reqStruct)) {
+      continue;
+    }
+    access.last_added = &reqStruct;
+    for (const PKReadReadColumn &readColumn : reqStruct.readColumns) {
+      access.columns.push_back(readColumn.column);
+    }
+    for (const PKReadFilter &filter : reqStruct.filters) {
+      access.columns.push_back(filter.column);
+    }
+  }
+  return table_accesses;
+}
+
+}  // namespace
 
 void BatchPKReadCtrl::batchPKRead(
   const drogon::HttpRequestPtr &req,
@@ -104,19 +159,19 @@ void BatchPKReadCtrl::batchPKRead(
   std::unordered_map<std::string, bool> table_map;
   std::unordered_map<std::string_view, bool> column_map;
 
-  for (auto reqStruct : reqStructs) {
-    std::string_view &db = reqStruct.path.db;
-    std::string &table = reqStruct.path.table;
-    db_map[db] = true;
-    table_map[table] = true;
-    for (auto readColumn: reqStruct.readColumns) {
-      std::string_view &column = readColumn.column;
-      column_map[column] = true;
+  const PKReadParams *previous = nullptr;
+  for (const PKReadParams &reqStruct : reqStructs) {
+    db_map[reqStruct.path.db] = true;
+    table_map[reqStruct.path.table] = true;
+    if (previous == nullptr || !same_column_names(*previous, reqStruct)) {
+      for (const PKReadReadColumn &readColumn : reqStruct.readColumns) {
+        column_map[readColumn.column] = true;
+      }
+      for (const PKReadFilter &filter : reqStruct.filters) {
+        column_map[filter.column] = true;
+      }
     }
-    for (auto filter: reqStruct.filters) {
-      std::string_view column = filter.column;
-      column_map[column] = true;
-    }
+    previous = &reqStruct;
   }
   for (auto it = db_map.begin(); it != db_map.end(); ++it) {
     auto db = it->first;
@@ -149,7 +204,7 @@ void BatchPKReadCtrl::batchPKRead(
       return;
     }
   }
-  for (auto reqStruct : reqStructs) {
+  for (PKReadParams &reqStruct : reqStructs) {
     if (reqStruct.filters.size() > 1) {
       status = reqStruct.validate_columns();
       if (unlikely(static_cast<drogon::HttpStatusCode>(status.http_code) !=
@@ -176,26 +231,7 @@ void BatchPKReadCtrl::batchPKRead(
     // no explicit read columns returns the whole row, so that table needs
     // a whole-table grant; otherwise the read and filter columns of all
     // operations on the table are checked.
-    struct TableColumns {
-      bool whole_row = false;
-      std::vector<std::string_view> columns;
-    };
-    std::map<std::pair<std::string_view, std::string_view>,
-             TableColumns> table_accesses;
-    for (auto &reqStruct : reqStructs) {
-      TableColumns &access =
-        table_accesses[{reqStruct.path.db, reqStruct.path.table}];
-      if (reqStruct.readColumns.empty()) {
-        access.whole_row = true;
-        continue;
-      }
-      for (auto &readColumn : reqStruct.readColumns) {
-        access.columns.push_back(readColumn.column);
-      }
-      for (auto &filter : reqStruct.filters) {
-        access.columns.push_back(filter.column);
-      }
-    }
+    TableAccesses table_accesses = table_accesses_of(reqStructs);
     std::vector<TableAccessRequest> accessReqs;
     accessReqs.reserve(table_accesses.size());
     for (auto &entry : table_accesses) {
@@ -218,26 +254,7 @@ void BatchPKReadCtrl::batchPKRead(
     // One SELECT check per (db, table) of the batch: on the read and filter
     // columns of its operations, or on every column if one of them returns
     // the whole row.
-    struct TableColumns {
-      bool whole_row = false;
-      std::vector<std::string_view> columns;
-    };
-    std::map<std::pair<std::string_view, std::string_view>,
-             TableColumns> table_accesses;
-    for (auto &reqStruct : reqStructs) {
-      TableColumns &access =
-        table_accesses[{reqStruct.path.db, reqStruct.path.table}];
-      if (reqStruct.readColumns.empty()) {
-        access.whole_row = true;
-        continue;
-      }
-      for (auto &readColumn : reqStruct.readColumns) {
-        access.columns.push_back(readColumn.column);
-      }
-      for (auto &filter : reqStruct.filters) {
-        access.columns.push_back(filter.column);
-      }
-    }
+    TableAccesses table_accesses = table_accesses_of(reqStructs);
     std::vector<mysql_auth::Access> accesses;
     accesses.reserve(table_accesses.size());
     for (auto &entry : table_accesses) {
