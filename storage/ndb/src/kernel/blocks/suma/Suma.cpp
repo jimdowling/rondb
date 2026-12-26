@@ -1882,9 +1882,8 @@ Suma::execNODE_FAILREP(Signal* signal)
           // the same nodegroup failed before takeover could complete
           c_buckets[i].m_state &= ~Uint32(Bucket::BUCKET_SHUTDOWN_TO);
           m_switchover_buckets.clear(i);
-          int rsp_node = get_responsible_node(i, tmp);
-          ndbrequire(rsp_node == getOwnNodeId() ||
-                     rsp_node == c_buckets[i].m_switchover_node);
+          // This node agreed to serve the bucket. Another one can be responsible
+          // by now, if it was included meanwhile, but it does not serve it yet.
           // Calculate m_max_fully_acked_gci for start_resend
           resend_buckets.set(i);
           if (c_buckets[i].m_max_acked_gci < m_max_fully_acked_gci) {
@@ -5903,11 +5902,10 @@ void Suma::sendSUB_GCP_COMPLETE_REP(Signal *signal) {
           c_buckets[i].m_state &= ~(Uint32)Bucket::BUCKET_SHUTDOWN;
         } else if (state & Bucket::BUCKET_SHUTDOWN_TO) {
           jam();
-          Uint32 nodeId = c_buckets[i].m_switchover_node;
-          NdbNodeBitmask nodegroup = c_nodes_in_nodegroup_mask;
-          nodegroup.clear(nodeId);
-          ndbrequire(get_responsible_node(i) == nodeId &&
-                     get_responsible_node(i, nodegroup) == getOwnNodeId());
+          // The responsible node is not checked again: a node of the group that
+          // is starting can have been included since the handover was agreed. It
+          // asks for its buckets with a handover of its own.
+          ndbrequire(c_buckets[i].m_switchover_node != getOwnNodeId());
           m_active_buckets.set(i);
           m_gcp_complete_rep_count++;
           c_buckets[i].m_state &= ~(Uint32)Bucket::BUCKET_SHUTDOWN_TO;
@@ -7075,9 +7073,13 @@ void Suma::execSUMA_HANDOVER_REQ(Signal *signal) {
   } else if (requestType == SumaHandoverReq::RT_STOP_NODE) {
     jam();
 
+    // A node that is down or deactivated cannot take over a bucket. If it was
+    // chosen, no node would answer for the bucket and its events would be lost.
+    NdbNodeBitmask nodegroup = c_nodes_in_nodegroup_mask;
+    nodegroup.bitAND(c_alive_nodes);
+    nodegroup.clear(nodeId);
+
     for (Uint32 i = 0; i < c_no_of_buckets; i++) {
-      NdbNodeBitmask nodegroup = c_nodes_in_nodegroup_mask;
-      nodegroup.clear(nodeId);
       if (get_responsible_node(i) == nodeId &&
           get_responsible_node(i, nodegroup) == getOwnNodeId()) {
         // I will be running this bucket when nodeId shutdown
@@ -7176,7 +7178,7 @@ void Suma::execSUMA_HANDOVER_CONF(Signal *signal) {
     jam();
     for (Uint32 i = 0; i < c_no_of_buckets; i++) {
       if (tmp.get(i)) {
-        ndbrequire(get_responsible_node(i) == getOwnNodeId());
+        ndbrequire(m_active_buckets.get(i));
         // We should run this bucket, but _nodeId_ is
         c_buckets[i].m_switchover_node = getOwnNodeId();
         c_buckets[i].m_switchover_gci = (Uint64(gci) << 32) - 1;
