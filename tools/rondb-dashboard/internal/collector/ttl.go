@@ -211,9 +211,9 @@ func (c *Collector) ttlStopped() ([]Finding, time.Time) {
 	state := ""
 	for _, s := range t.servers {
 		switch s.State {
-		case "disabled", "stopped", "error", "paused":
+		case "disabled", "stopped", "error":
 			state = s.State
-		default: // it works, waits for its window, or did not answer
+		default: // it works, waits for its window or for a table, or did not answer
 			return nil, t.at
 		}
 	}

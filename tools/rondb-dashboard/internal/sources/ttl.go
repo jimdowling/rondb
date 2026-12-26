@@ -38,7 +38,8 @@ import (
 // partitions of a table.
 type TTLServer struct {
 	Server
-	// State is running, paused, outside_window, disabled, stopped or error.
+	// State is running, paused (no table has a TTL), outside_window, disabled,
+	// stopped or error.
 	State string
 	// Window is the time of the day in UTC in which it removes rows, as
 	// HH:MM-HH:MM. Empty means always.

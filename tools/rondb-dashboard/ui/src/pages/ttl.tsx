@@ -39,7 +39,7 @@ const ranges = [
 const states: Record<string, [State | Severity, string]> = {
   running: ["up", "Removes rows"],
   outside_window: ["info", "Waits for its hours"],
-  paused: ["warning", "Paused"],
+  paused: ["up", "No table to clean"],
   disabled: ["unused", "Turned off"],
   stopped: ["down", "Stopped"],
   error: ["down", "Failed"],

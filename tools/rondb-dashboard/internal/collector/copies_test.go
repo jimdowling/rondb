@@ -397,7 +397,7 @@ func TestTTL(t *testing.T) {
 	if x.Removed.Hour != 45 || len(x.Tables) != 1 || len(x.Notes) != 1 {
 		t.Errorf("%+v", x)
 	}
-	for state, want := range map[string]bool{"disabled": true, "outside_window": false, "running": false} {
+	for state, want := range map[string]bool{"disabled": true, "outside_window": false, "paused": false, "running": false} {
 		step(server("a", state, 140))
 		if got, _ := c.ttlStopped(); (len(got) > 0) != want {
 			t.Errorf("%s: %+v", state, got)
