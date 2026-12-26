@@ -471,7 +471,7 @@ func (t *mysqlTier) fragmentLoad(ctx context.Context) (*FragmentSample, error) {
 		s.Rows, err = table(ctx, c, missing, "operations_per_fragment", func(r *sql.Rows, v *FragmentRow) error {
 			return r.Scan(&v.NodeID, &v.Instance, &v.TableID, &v.Fragment, &v.Name, &v.Parent, &v.Type,
 				&v.Reads, &v.Inserts, &v.Updates, &v.Writes, &v.Deletes, &v.Scans, &v.ScanRowsExamined,
-				&v.ScanRowsReturned, &v.KeyBytes, &v.Refs)
+				&v.ScanRowsReturned, &v.KeyBytes, &v.Refs, &v.Commits)
 		})
 		s.Took = time.Since(s.Time)
 		return err

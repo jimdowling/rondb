@@ -82,7 +82,7 @@ func (s *Server) Handler() http.Handler {
 		"me": s.me, "overview": s.overview, "topology": s.topology, "nodes": s.nodes,
 		"mysql": s.mysql, "rest": s.rest, "slow-scans": s.slowScans, "tables": s.tables,
 		"heatmap": s.heatmap, "transactions": s.transactions, "events": s.events,
-		"quotas": s.quotas, "backups": s.backups,
+		"quotas": s.quotas, "backups": s.backups, "sync": s.sync, "ttl": s.ttl,
 	} {
 		mux.HandleFunc("GET /api/"+name, s.authenticated(h))
 	}
@@ -194,7 +194,8 @@ func (b badRequest) Error() string { return string(b) }
 func (s *Server) me(r *http.Request) (any, error) {
 	return map[string]any{"user": r.Context().Value(userKey{}), "cluster": s.cfg.ClusterName, "version": s.version,
 		"demo": s.demo, "management": len(s.cfg.Management.Addresses) > 0, "rest": len(s.cfg.REST.Addresses) > 0,
-		"admin": s.cfg.MayChange(r.Context().Value(userKey{}).(string)), "backups": s.cfg.Backups.Socket != ""}, nil
+		"lakeSync": len(s.cfg.LakeSync.Addresses) > 0,
+		"admin":    s.cfg.MayChange(r.Context().Value(userKey{}).(string)), "backups": s.cfg.Backups.Socket != ""}, nil
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {

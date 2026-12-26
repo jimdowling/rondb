@@ -31,6 +31,7 @@ import (
 	"log/slog"
 	"maps"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/sources"
@@ -89,6 +90,12 @@ type heat struct {
 	fragments map[string]int
 	// Of the last sample: the nodes in it, and those that took part in a copy.
 	nodes, copying map[int]bool
+	// written has the writes of the tables that are copied to Iceberg.
+	written map[string][]written
+	// followed is since when written has all writes of a table.
+	followed map[string]time.Time
+	// restarted are the nodes that started again in the last sample.
+	restarted map[int]bool
 }
 
 // fragmentCounter is what RonDB keeps one set of counters for.
@@ -96,12 +103,13 @@ type fragmentCounter struct{ node, instance, table, fragment int }
 
 type fragmentReading struct {
 	// reads, inserts, updates, deletes, scans
-	values [5]float64
-	at     time.Time
+	values  [5]float64
+	commits float64
+	at      time.Time
 }
 
 func newHeat() *heat {
-	return &heat{prev: map[fragmentCounter]fragmentReading{}, pace: pace{base: heatInterval, current: heatInterval}}
+	return &heat{prev: map[fragmentCounter]fragmentReading{}, written: map[string][]written{}, followed: map[string]time.Time{}, pace: pace{base: heatInterval, current: heatInterval}}
 }
 
 // Heat is the recent load per fragment.
@@ -169,6 +177,14 @@ func (c *Collector) SampleFragments(ctx context.Context) time.Duration {
 	}
 	h.err = ""
 	first := h.at.IsZero()
+	if !first && len(s.Sync) > 0 {
+		follow := make(map[string]bool, len(s.Sync))
+		for _, t := range s.Sync {
+			database, table, _ := strings.Cut(t.Name, ".")
+			follow[database+"/def/"+table] = true
+		}
+		h.observeWrites(sample, h.restarts(sample.Time, s, c.state), follow)
+	}
 	tick := h.observe(sample, s, c.state)
 	h.at = sample.Time
 	if !first {
@@ -189,17 +205,32 @@ func (c *Collector) SampleFragments(ctx context.Context) time.Duration {
 // that starts copies its fragments from the others of its group.
 func (h *heat) copies(at time.Time, states ...*State) map[int]bool {
 	out := map[int]bool{}
+	restarted := h.restarts(at, states...)
 	for _, s := range states {
 		for _, g := range s.Topology.NodeGroups {
 			for _, n := range g.Nodes {
-				started := !h.at.IsZero() && n.State == Up && n.Uptime > 0 && time.Duration(n.Uptime)*time.Second <= at.Sub(h.at)
-				if n.State != Starting && !started {
+				if !restarted[n.ID] {
 					continue
 				}
 				for _, other := range g.Nodes {
 					if other.State == Up || other.State == Starting {
 						out[other.ID] = true
 					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// restarts returns the nodes that start, or started since the last sample.
+func (h *heat) restarts(at time.Time, states ...*State) map[int]bool {
+	out := map[int]bool{}
+	for _, s := range states {
+		for _, g := range s.Topology.NodeGroups {
+			for _, n := range g.Nodes {
+				if n.State == Starting || !h.at.IsZero() && n.State == Up && n.Uptime > 0 && time.Duration(n.Uptime)*time.Second <= at.Sub(h.at) {
+					out[n.ID] = true
 				}
 			}
 		}
@@ -236,7 +267,7 @@ func (h *heat) observe(s *sources.FragmentSample, before, after *State) HeatTick
 		fragments[name][r.Fragment] = true
 
 		id := fragmentCounter{r.NodeID, r.Instance, r.TableID, r.Fragment}
-		now := fragmentReading{[5]float64{r.Reads, r.Inserts, r.Updates + r.Writes, r.Deletes, r.Scans}, s.Time}
+		now := fragmentReading{[5]float64{r.Reads, r.Inserts, r.Updates + r.Writes, r.Deletes, r.Scans}, r.Commits, s.Time}
 		last, seen := h.prev[id]
 		h.prev[id] = now
 		seconds := s.Time.Sub(last.at).Seconds()

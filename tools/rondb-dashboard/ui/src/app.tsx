@@ -36,9 +36,11 @@ import { NodesPage } from "./pages/nodes";
 import { OverviewPage } from "./pages/overview";
 import { QuotasPage } from "./pages/quotas";
 import { RestPage } from "./pages/rest";
+import { SyncPage } from "./pages/sync";
 import { TablesPage } from "./pages/tables";
 import { TopologyPage } from "./pages/topology";
 import { TransactionsPage } from "./pages/transactions";
+import { TTLPage } from "./pages/ttl";
 
 interface Route {
   path: string;
@@ -60,6 +62,7 @@ const routes: { heading?: string; items: Route[] }[] = [
       { path: "nodes", title: "Data nodes", page: NodesPage },
       { path: "mysql", title: "MySQL servers", page: MySQLPage },
       { path: "rest", title: "REST servers", page: RestPage, shown: (m) => m.rest },
+      { path: "sync", title: "Iceberg sync", page: SyncPage, shown: (m) => m.lakeSync },
     ],
   },
   {
@@ -67,6 +70,7 @@ const routes: { heading?: string; items: Route[] }[] = [
     items: [
       { path: "tables", title: "Tables", page: TablesPage },
       { path: "heatmap", title: "Fragment heatmap", page: HeatmapPage },
+      { path: "ttl", title: "TTL clean-up", page: TTLPage, shown: (m) => m.rest },
       { path: "transactions", title: "Transactions", page: TransactionsPage },
       { path: "events", title: "Events", page: EventsPage, shown: (m) => m.management },
     ],

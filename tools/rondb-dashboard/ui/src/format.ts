@@ -110,4 +110,8 @@ export function dateTime(iso: string): string {
   return today ? clock(iso) : `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock(iso)}`;
 }
 
+/** The rows of a window, marked when it was not counted from its start. */
+export const counted = (rows: number, since: string | null, minutes: number, now = Date.now()) =>
+  since !== null && now - new Date(since).getTime() >= minutes * 60_000 ? num(rows) : `${num(rows)}*`;
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;

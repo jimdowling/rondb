@@ -88,7 +88,16 @@ type State struct {
 	NDB        Source[sources.NDBSample]
 	MySQL      Source[[]sources.MySQLServer]
 	REST       Source[[]sources.RESTServer]
-	LinkRates  map[linkKey]float64
+	LakeSync   Source[[]sources.SyncServer]
+	// Sync has the tables that lakeSync copies.
+	Sync []SyncTable
+	// SyncAt is when a lakeSync server last answered.
+	SyncAt time.Time
+	// SyncSince is when the copied rows began to be counted, SyncGap a note
+	// about a time without numbers.
+	SyncSince *time.Time
+	SyncGap   string
+	LinkRates map[linkKey]float64
 	// Reconnected holds when a link was last seen to have connected again.
 	Reconnected map[linkKey]time.Time
 	Topology    Topology
@@ -111,6 +120,7 @@ type Collector struct {
 	heat    *heat
 	events  *events
 	quotas  Source[sources.QuotaSample]
+	ttl     *ttlState
 
 	// Only used by the sampling goroutine.
 	rates       *rates
@@ -119,6 +129,8 @@ type Collector struct {
 	holder      *holder
 	skewAt      time.Time
 	quotaAt     time.Time
+	ttlAt       time.Time
+	sync        *syncState
 	pace        pace
 	nextNDB     time.Time
 	// ndbValues fill the samples between two readings of ndbinfo when these
@@ -128,7 +140,7 @@ type Collector struct {
 
 func New(cfg *config.Config, cluster sources.Cluster) *Collector {
 	return &Collector{cfg: cfg, cluster: cluster, now: time.Now, history: NewHistory(),
-		lat: &latencies{rates: newRates()}, heat: newHeat(), events: &events{}, rates: newRates(),
+		lat: &latencies{rates: newRates()}, heat: newHeat(), events: &events{}, ttl: newTTLState(), sync: newSyncState(), rates: newRates(),
 		groups: map[int]int{}, reconnected: map[linkKey]time.Time{}, holder: newHolder(),
 		pace: pace{base: Interval, current: Interval}}
 }
@@ -144,6 +156,9 @@ func (c *Collector) Prefill(ctx context.Context, d time.Duration, clock func(tim
 		c.Sample(ctx)
 		if i%int(quotaInterval/Interval) == 0 {
 			c.SampleQuotas(ctx)
+		}
+		if len(c.cfg.REST.Addresses) > 0 && i%int(ttlInterval/Interval) == 0 {
+			c.SampleTTL(ctx)
 		}
 		if i%int(heatInterval/Interval) == 0 {
 			c.SampleFragments(ctx)
@@ -163,6 +178,9 @@ func (c *Collector) Run(ctx context.Context) {
 	if len(c.cfg.Management.Addresses) > 0 {
 		wg.Go(func() { c.runEvents(ctx) })
 		wg.Go(func() { c.runQuotas(ctx) })
+	}
+	if len(c.cfg.REST.Addresses) > 0 {
+		wg.Go(func() { c.runTTL(ctx) })
 	}
 	t := time.NewTicker(Interval)
 	defer t.Stop()
@@ -212,6 +230,7 @@ func (c *Collector) Sample(ctx context.Context) {
 		took  time.Duration
 		mysql []sources.MySQLServer
 		rest  []sources.RESTServer
+		lake  []sources.SyncServer
 	)
 	ndbDue := !start.Before(c.nextNDB)
 	if len(c.cfg.Management.Addresses) > 0 {
@@ -219,6 +238,9 @@ func (c *Collector) Sample(ctx context.Context) {
 	}
 	if len(c.cfg.REST.Addresses) > 0 {
 		wg.Go(func() { rest = c.cluster.REST(ctx) })
+	}
+	if len(c.cfg.LakeSync.Addresses) > 0 {
+		wg.Go(func() { lake = c.cluster.Sync(ctx) })
 	}
 	wg.Go(func() { mysql = c.cluster.MySQL(ctx) })
 	if ndbDue {
@@ -241,6 +263,7 @@ func (c *Collector) Sample(ctx context.Context) {
 		Management: update(old.Management, now, len(mgmt) > 0, &mgmt, "", Interval),
 		MySQL:      update(old.MySQL, now, len(mysql) > 0, &mysql, "", Interval),
 		REST:       update(old.REST, now, len(rest) > 0, &rest, "", Interval),
+		LakeSync:   update(old.LakeSync, now, len(lake) > 0, &lake, "", Interval),
 		NDB:        old.NDB,
 		LinkRates:  old.LinkRates,
 	}
@@ -276,6 +299,12 @@ func (c *Collector) Sample(ctx context.Context) {
 	}
 	c.observeMySQL(now, mysql, values)
 	c.observeREST(now, rest, values)
+	if s.Sync, s.SyncAt = c.observeSync(now, lake, values), now; s.Sync == nil {
+		s.Sync, s.SyncAt = notKnown(old.Sync), old.SyncAt
+	}
+	if since := c.sync.copied.since; !since.IsZero() {
+		s.SyncSince, s.SyncGap = &since, c.sync.copied.gap(now)
+	}
 	c.rates.forget(now, time.Hour)
 	s.Topology = buildTopology(c.cfg, s, c.groups)
 	s.Findings, s.Verdict = c.evaluateHeld(now, s)

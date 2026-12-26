@@ -68,6 +68,7 @@ UI development: `rondb-dashboard --demo degraded`, and `pnpm --dir ui dev` next 
 | `backups` | Written by the Helm chart: `socket` of the backup agent, `namespace`, `cronJob`, `remote` (as rclone names it), `location` and `retention` |
 | `dataNodes` | Node groups and active replicas there should be |
 | `management`, `mysql`, `rest` | `addresses` as host:port, and how many servers are `expected`. A host with several addresses stands for one server each. `management` and `rest` can be left out |
+| `lakeSync` | `addresses` and `expected` as above, `lateAfterSeconds` (default 300) and `tables`, see [Iceberg sync](#iceberg-sync) |
 | `<tier>.tls` | `enabled`, `caFile` (default: the CAs of the system), `serverName`, `clientCertFile`, `clientKeyFile`. The certificate of the server is always verified. Not available for `management`: a management server that requires TLS is reported as such |
 
 `-health-check` asks the running dashboard whether it is alive, for a container probe.
@@ -110,10 +111,44 @@ Limits of a user need clients that send the user: MySQL servers with `ndb-user-r
 
 `rondb-dashboard -backup-agent` is a second process, in a container with `kubectl` and `rclone`. It lists the backups and creates a Job from the CronJob of the Helm chart. The web server asks it over a unix socket, and has neither the Kubernetes token nor the credentials of the object storage. `-install <path>` copies the program into that container. The dashboard cannot restore or delete backups.
 
+## Iceberg sync
+
+lakeSync copies the changes of tables to Apache Iceberg. The dashboard reads `/metrics` and `/readyz` of its servers, which need no account:
+
+```json
+"lakeSync": {
+  "addresses": ["cluster-lakesync:8080"],
+  "expected": 2,
+  "lateAfterSeconds": 300,
+  "tables": [
+    { "database": "shop", "table": "orders", "mode": "append", "target": "lake.shop.orders" },
+    { "database": "shop", "table": "stock", "mode": "mirror", "target": "lake.shop.stock" }
+  ]
+}
+```
+
+`tables` tells what lakeSync does not: `mode`, `target`, and `deletes` when the configuration of lakeSync sets it. `target` is only shown. The Helm chart writes all of this. For a cluster of the RonDB operator the address is `<cluster>-lakesync:8080`.
+
+| State | Meaning |
+|---|---|
+| Up to date | Nothing was written since the last change that was copied |
+| Following | The table is being written |
+| Not known | lakeSync does not answer, or the dashboard has not seen all writes since the last copied change. After the start of the dashboard this lasts for up to an hour for a table without writes |
+| Late | Writes wait for longer than `lateAfterSeconds` |
+| Fails | Commits failed in the last 3 minutes, and none succeeded since |
+| First load | Nothing is committed yet |
+
+lakeSync moves the position of a table without changes once an hour, so its age alone does not tell a table that waits from one that has no writes. The dashboard compares it with the committed changes per table (`tot_commits` in `ndbinfo.operations_per_fragment`), which it reads every minute, and shows for how long the oldest of them waits. Of a write in the same minute as the last copied change it cannot say whether it is copied; the details of the table say so. Deletes do not count when lakeSync ignores them, which is its default for tables with a TTL.
+
+## TTL clean-up
+
+The REST servers remove expired rows, and count them per table since their start. The dashboard adds up what the servers counted in the last 5 minutes, hour and 24 hours. `*` marks a time that it has not covered in full, because it started later. Rows that were removed while a server gave no numbers are spread evenly over that time.
+
 ## How it measures
 
-- Every 10 seconds: node states, memory, logs, CPU, links, coordinator counters, REST metrics. Kept for 1 hour in memory.
-- Every 30 seconds: quotas, for the Overview.
+- Every 10 seconds: node states, memory, logs, CPU, links, coordinator counters, REST and lakeSync metrics. Kept for 1 hour in memory.
+- Every 30 seconds: quotas, for the Overview, and the counters of the TTL clean-up.
+- Rows removed by the TTL clean-up and rows copied to Iceberg are kept for 24 hours.
 - Every 60 seconds: operations per fragment. Kept for 6 hours.
 - When a page asks: statements, tables, transactions, lock waits, slow scans. Equal requests share one query for 5 seconds.
 - A sample that takes longer than 2 seconds doubles its interval, up to 10 minutes.

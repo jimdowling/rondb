@@ -90,7 +90,7 @@ func get(t *testing.T, h *httptest.Server, path string, c *http.Cookie) (int, ma
 	return resp.StatusCode, v
 }
 
-var dataPages = []string{"me", "overview", "topology", "nodes", "mysql", "rest", "slow-scans", "tables", "heatmap", "transactions", "events", "quotas", "backups"}
+var dataPages = []string{"me", "overview", "topology", "nodes", "mysql", "rest", "slow-scans", "tables", "heatmap", "transactions", "events", "quotas", "backups", "sync", "ttl"}
 
 func TestEveryPageNeedsALogin(t *testing.T) {
 	_, h := newServer(t, "healthy")
@@ -425,5 +425,39 @@ func TestStartBackup(t *testing.T) {
 	}
 	if _, l := get(t, h, "/api/backups", c); l["jobs"].([]any)[0].(map[string]any)["state"] != "running" {
 		t.Errorf("%v", l["jobs"])
+	}
+}
+
+func TestCopiesAndTTL(t *testing.T) {
+	_, h := newServer(t, "degraded")
+	c := login(t, h, h.URL, demo.User, demo.Password).Cookies()[0]
+	_, v := get(t, h, "/api/sync", c)
+	states := map[string]any{}
+	for _, x := range v["tables"].([]any) {
+		x := x.(map[string]any)
+		states[x["name"].(string)] = x["state"]
+	}
+	for name, want := range map[string]string{"shop.orders": "following", "shop.stock": "failing", "features.profiles_1": "current", "shop.invoices": "loading"} {
+		if states[name] != want {
+			t.Errorf("%s is %v, want %s", name, states[name], want)
+		}
+	}
+	for path, want := range map[string]int{"ttl": 200, "ttl?minutes=1440&database=shop&table=carts": 200, "ttl?minutes=7": 400, "ttl?database=shop": 400, "sync?minutes=61": 400} {
+		if code, _ := get(t, h, "/api/"+path, c); code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
+		}
+	}
+	_, all := get(t, h, "/api/ttl", c)
+	_, one := get(t, h, "/api/ttl?database=shop&table=carts", c)
+	sum := func(v map[string]any) (n float64) {
+		for _, x := range v["series"].(map[string]any)["values"].(map[string]any)["rows"].([]any) {
+			if x != nil {
+				n += x.(float64)
+			}
+		}
+		return n
+	}
+	if a, b := sum(all), sum(one); b == 0 || a <= b {
+		t.Errorf("rows of all tables: %v, of one: %v", a, b)
 	}
 }

@@ -47,6 +47,7 @@ export interface Me {
   demo: boolean;
   management: boolean;
   rest: boolean;
+  lakeSync: boolean;
   /** May change limits and start backups. */
   admin: boolean;
   backups: boolean;
@@ -79,6 +80,7 @@ export interface Overview extends Page {
   management: Ready;
   mysql: Ready;
   rest: Ready;
+  lakeSync: Ready;
   memory: { node: string; used: number; total: number }[];
   series: Series;
 }
@@ -120,6 +122,7 @@ export interface Topology extends Page {
   management: Tier;
   mysql: Tier;
   rest: Tier;
+  lakeSync: Tier;
   others: { process: string; host: string; version: string; nodeIds: number[] }[];
   links: Link[];
   arbitrator: number;
@@ -420,4 +423,54 @@ export function useApi<T>(path: string, everyMs = REFRESH_MS): Loaded<T> {
   }, [path, everyMs]);
 
   return { data, error, reload: useCallback(() => load.current(false), []) };
+}
+
+export interface Windows {
+  minutes5: number;
+  hour: number;
+  day: number;
+}
+export type SyncState = "current" | "following" | "late" | "failing" | "loading" | "unknown";
+export interface SyncTable {
+  name: string;
+  mode: "append" | "mirror" | "";
+  target: string;
+  state: SyncState;
+  delay: number | null;
+  about: boolean;
+  unsure: boolean;
+  upto: string | null;
+  waiting: number;
+  copied: Windows;
+  lastCommit: string | null;
+  commits: number;
+  errors: number;
+  asNull: number;
+  lastGap: string | null;
+}
+export interface Sync extends Page {
+  servers: { name: string; state: State; detail: string; capture: string | null; logBytes: number | null; tables: number }[];
+  tables: SyncTable[];
+  late: number;
+  since: string | null;
+  series: Series;
+}
+export interface TTLTable {
+  database: string;
+  table: string;
+  ttl: number;
+  removed: Windows;
+  total: number;
+  last: string | null;
+}
+export interface TTL extends Page {
+  read: string;
+  since: string | null;
+  step: number;
+  servers: { name: string; state: string; window: string; error?: string }[];
+  tables: TTLTable[];
+  removed: Windows;
+  /** What the series is about, empty for all tables. */
+  table: string;
+  series: Series;
 }

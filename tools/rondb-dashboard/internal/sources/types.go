@@ -50,6 +50,8 @@ type Cluster interface {
 	NDB(ctx context.Context) (*NDBSample, error)
 	MySQL(ctx context.Context) []MySQLServer
 	REST(ctx context.Context) []RESTServer
+	Sync(ctx context.Context) []SyncServer
+	TTL(ctx context.Context) []TTLServer
 
 	Statements(ctx context.Context) []ServerStatements
 	SlowScans(ctx context.Context) []ServerSlowScans
@@ -348,6 +350,8 @@ type FragmentRow struct {
 	Name, Parent, Type                                 string
 	Reads, Inserts, Updates, Writes, Deletes, Scans    float64
 	ScanRowsExamined, ScanRowsReturned, KeyBytes, Refs float64
+	// Commits are committed changes of rows, without what the TTL purge deletes.
+	Commits float64
 }
 
 type TransactionsSample struct {

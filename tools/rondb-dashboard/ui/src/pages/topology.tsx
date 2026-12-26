@@ -38,6 +38,7 @@ export function TopologyPage() {
             <div className="tier clients">
               <TierBox title="MySQL servers" tier={d.mysql} />
               <TierBox title="REST servers" tier={d.rest} />
+              {d.lakeSync.configured && <TierBox title="lakeSync servers" tier={d.lakeSync} />}
               {d.others.length > 0 && (
                 <section className="box">
                   <header>

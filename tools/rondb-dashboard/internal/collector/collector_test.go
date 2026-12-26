@@ -48,6 +48,8 @@ type fake struct {
 	mgmt   []sources.ManagementServer
 	mysql  []sources.MySQLServer
 	rest   []sources.RESTServer
+	sync   []sources.SyncServer
+	ttl    []sources.TTLServer
 	frags  []sources.FragmentRow
 	slow   time.Duration
 }

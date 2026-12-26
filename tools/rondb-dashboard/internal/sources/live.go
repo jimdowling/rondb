@@ -44,6 +44,7 @@ type Live struct {
 	mgmds  *resolver
 	mysql  *mysqlTier
 	rest   *restTier
+	sync   *restTier
 	backup *backup.Client
 
 	changing sync.Mutex // one change of a quota at a time
@@ -58,7 +59,11 @@ func NewLive(c *config.Config) (*Live, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rest: %w", err)
 	}
-	return &Live{mgmds: newResolver(c.Management), mysql: m, rest: r, backup: backup.NewClient(c.Backups.Socket)}, nil
+	s, err := newRESTTier(c.LakeSync.Tier)
+	if err != nil {
+		return nil, fmt.Errorf("lakeSync: %w", err)
+	}
+	return &Live{mgmds: newResolver(c.Management), mysql: m, rest: r, sync: s, backup: backup.NewClient(c.Backups.Socket)}, nil
 }
 
 func (l *Live) Management(ctx context.Context) []ManagementServer {

@@ -27,9 +27,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, test, vi } from "vitest";
 import { type Me, useApi } from "./api";
 import { Notes, Pips, Status, Table } from "./components";
-import { bytes, duration, millis, num, percent } from "./format";
+import { bytes, counted, duration, millis, num, percent } from "./format";
 import { heatColor } from "./pages/heatmap";
 import { NO_LIMITS, QuotasPage, readLimits } from "./pages/quotas";
+import { delayLines } from "./pages/sync";
 
 afterEach(cleanup);
 
@@ -146,4 +147,16 @@ test("an administrator removes limits only after a question, a reader has no con
   expect(screen.queryByText("Change")).toBeNull();
   expect(screen.queryByText("Add a database")).toBeNull();
   vi.unstubAllGlobals();
+});
+
+test("a window that was not counted in full is marked", () => {
+  const now = Date.parse("2026-12-26T12:00:00Z");
+  expect(counted(1500, "2026-12-26T11:00:00Z", 60, now)).toBe("1,500");
+  expect(counted(1500, "2026-12-26T11:00:01Z", 60, now)).toBe("1,500*");
+  expect(counted(0, null, 5, now)).toBe("0*");
+});
+
+test("the chart draws the copies that were most behind, in a fixed order", () => {
+  const lines = delayLines({ a: [0, null], b: [9, 1], c: [3], d: [7], e: [5] });
+  expect(lines.map((l) => l.key)).toEqual(["b", "c", "d", "e", "a"]);
 });

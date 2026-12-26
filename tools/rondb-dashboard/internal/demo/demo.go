@@ -78,7 +78,8 @@ func Config(listen string) *config.Config {
 		DataNodes:  config.DataNodes{NodeGroups: groups, ActiveReplicas: replicas},
 		Management: config.Tier{Addresses: []string{"mgmds:1186"}, Expected: 2},
 		MySQL:      config.MySQL{Tier: config.Tier{Addresses: []string{"mysqlds:3306"}, Expected: 3}, User: "dashboard"},
-		REST:       config.Tier{Addresses: []string{"rdrs:4406"}, Expected: 2}}
+		REST:       config.Tier{Addresses: []string{"rdrs:4406"}, Expected: 2},
+		LakeSync:   lakeSync}
 }
 
 // SetClock makes the cluster answer for t, or for now when t is zero.
@@ -127,8 +128,10 @@ func dataNodes() []int {
 
 // total is a counter that grows by about perSecond, with waves of different
 // length. seed shifts them.
-func (c *Cluster) total(perSecond, seed float64) float64 {
-	t := c.now().Sub(c.start).Seconds()
+func (c *Cluster) total(perSecond, seed float64) float64 { return c.totalAt(c.now(), perSecond, seed) }
+
+func (c *Cluster) totalAt(at time.Time, perSecond, seed float64) float64 {
+	t := at.Sub(c.start).Seconds()
 	v := t
 	for i, w := range []float64{1800, 420, 97} {
 		a := []float64{.35, .15, .1}[i]
@@ -416,6 +419,7 @@ var tables = []demoTable{
 	{30, "features", "transactions_1", 21.5, 88, 6100, 2, true, false},
 	{33, "features", "merchants_2", .4, 0, 1500, -1, true, true},
 	{36, "shop", "carts", 1.1, 0, 640, -1, true, false},
+	{45, "features", "profiles_1", .3, 0, 0, -1, true, false},
 	{39, "audit", "log", 2.7, 41, 90, -1, false, false},
 	{42, "mysql", "ndb_apply_status", .0001, 0, 0, -1, false, false},
 }
@@ -461,7 +465,7 @@ func (c *Cluster) FragmentLoad(context.Context) (*sources.FragmentSample, error)
 				primary := (f/groups)%replicas == r
 				row := sources.FragmentRow{NodeID: id, Instance: 1 + f/groups%4, TableID: t.id, Fragment: f, Type: "User table",
 					Name:    t.db + "/def/" + t.name,
-					Inserts: c.total(load*.12, seed), Updates: c.total(load*.1, seed), Deletes: c.total(load*.02, seed)}
+					Inserts: c.total(load*.12, seed), Updates: c.total(load*.1, seed), Deletes: c.total(load*.02, seed), Commits: c.total(load*.24, seed)}
 				if primary {
 					row.Reads, row.Scans = c.total(load*.8, seed), c.total(load*.03, seed)
 				}

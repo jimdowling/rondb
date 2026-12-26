@@ -91,7 +91,7 @@ var Queries = map[string]string{
 	"operations_per_fragment": `SELECT node_id, block_instance, table_id, fragment_num, fq_name,
 		IFNULL(parent_fq_name, ''), type, tot_key_reads, tot_key_inserts, tot_key_updates,
 		tot_key_writes, tot_key_deletes, tot_frag_scans, tot_scan_rows_examined,
-		tot_scan_rows_returned, tot_key_bytes_returned, tot_key_refs
+		tot_scan_rows_returned, tot_key_bytes_returned, tot_key_refs, tot_commits
 		FROM ndbinfo.operations_per_fragment`,
 	"cluster_transactions": `SELECT node_id, block_instance, LOWER(HEX(transid)), state, count_operations,
 		outstanding_operations, inactive_seconds, client_node_id

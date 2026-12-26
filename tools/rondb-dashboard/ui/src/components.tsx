@@ -142,6 +142,7 @@ const sourceNames: Record<string, string> = {
   management: "Management servers",
   mysql: "MySQL servers",
   rest: "REST servers",
+  lakeSync: "lakeSync servers",
 };
 
 /** A modal dialog. The browser keeps the focus in it, and Escape closes it. */

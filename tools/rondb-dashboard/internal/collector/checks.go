@@ -143,6 +143,15 @@ func evaluate(c *config.Config, s *State) (found []Finding, seen coverage) {
 		"REST clients cannot read or write. Look at the logs of the REST servers.",
 		"Look at the logs of the missing REST server.")
 
+	n := len(found)
+	tierRule(t.LakeSync, "lakesync", "lakeSync server", "sync",
+		"Nothing is copied to the Iceberg tables. Look at the logs of the lakeSync servers.",
+		"While one server is left the copies go on, but changes are lost to them if it stops too.")
+	for i := range found[n:] {
+		// The database works without it.
+		found[n+i].Severity = Warning
+	}
+
 	if s.NDB.Error != "" && ndb == nil && t.MySQL.Ready > 0 {
 		add(Finding{Rule: "ndbinfo", Subject: "ndbinfo", Severity: Warning, Page: "topology",
 			Title: "The state of the data nodes cannot be read", Value: s.NDB.Error, Limit: "",
@@ -354,7 +363,10 @@ func (c *Collector) evaluateHeld(now time.Time, s *State) ([]Finding, string) {
 	full, at := c.fullQuotas()
 	newQuotas := at.After(c.quotaAt)
 	c.quotaAt = at
-	return c.holder.evaluate(now, slices.Concat(found, skewed, full), seen, func(rule string) bool {
+	purge, at := c.ttlStopped()
+	newTTL := at.After(c.ttlAt)
+	c.ttlAt = at
+	return c.holder.evaluate(now, slices.Concat(found, skewed, full, purge, syncFindings(s, c.LateAfter())), seen, func(rule string) bool {
 		read := func(table string) bool { return s.NDB.At.Equal(s.At) && s.NDB.Data.Missing[table] == "" }
 		switch rule {
 		case "node-group":
@@ -375,6 +387,10 @@ func (c *Collector) evaluateHeld(now time.Time, s *State) ([]Finding, string) {
 			return newLoad
 		case "quota":
 			return newQuotas
+		case "ttl":
+			return newTTL
+		case "sync", "sync-gap", "sync-late":
+			return s.SyncAt.Equal(s.At)
 		}
 		return true
 	})

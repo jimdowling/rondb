@@ -23,7 +23,7 @@
    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301  USA
 */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { Series } from "./api";
@@ -48,19 +48,26 @@ export function Chart({
   series,
   lines,
   format = num,
+  axis = format,
+  empty = "No samples yet. The first rates appear after two samples, about 20 seconds.",
   max,
   limit,
   height = 170,
+  tools,
 }: {
   title: string;
   note?: string;
   series: Series | undefined;
   lines: Line[];
   format?: (v: number | null | undefined) => string;
+  /** Shorter form for the scale. */
+  axis?: (v: number) => string;
+  empty?: string;
   /** Fixed top of the scale, such as 100 for percent. */
   max?: number;
   limit?: { value: number; label: string };
   height?: number;
+  tools?: ReactNode;
 }) {
   const [table, setTable] = useState(false);
   // More lines than colours cannot be told apart.
@@ -73,13 +80,16 @@ export function Chart({
       note={hidden > 0 ? `${note ? `${note} ` : ""}${hidden} more not drawn, see the table.` : note}
       className="chart"
       actions={
-        <button type="button" className="quiet" aria-pressed={table} onClick={() => setTable(!table)}>
-          {table ? "Chart" : "Table"}
-        </button>
+        <>
+          {tools}
+          <button type="button" className="quiet" aria-pressed={table} onClick={() => setTable(!table)}>
+            {table ? "Chart" : "Table"}
+          </button>
+        </>
       }
     >
       {!series || used.length === 0 ? (
-        <Empty>No samples yet. The first rates appear after two samples, about 20 seconds.</Empty>
+        <Empty>{empty}</Empty>
       ) : table ? (
         <SeriesTable series={series} lines={lines} format={format} />
       ) : (
@@ -92,7 +102,7 @@ export function Chart({
               </li>
             ))}
           </ul>
-          <Plot series={series} lines={used} format={format} max={max} limit={limit} height={height} title={title} />
+          <Plot series={series} lines={used} format={format} axis={axis} max={max} limit={limit} height={height} title={title} />
         </>
       )}
     </Card>
@@ -136,6 +146,7 @@ function Plot({
   series,
   lines,
   format,
+  axis: scale,
   max,
   limit,
   height,
@@ -144,6 +155,7 @@ function Plot({
   series: Series;
   lines: Line[];
   format: (v: number | null | undefined) => string;
+  axis: (v: number) => string;
   max?: number;
   limit?: { value: number; label: string };
   height: number;
@@ -170,7 +182,7 @@ function Plot({
         scales: { y: { range: (_, __, top) => [0, max ?? Math.max((limit?.value ?? 0) * 1.05, (top || 1) * 1.1)] } },
         axes: [
           { ...axis, grid: { show: false }, values: (_, v) => v.map((t) => clock(t * 1000).slice(0, 5)), space: 70, size: 26 },
-          { ...axis, values: (_, v) => v.map((x) => format(x)), size: 58 },
+          { ...axis, values: (_, v) => v.map((x) => scale(x)), size: 58 },
         ],
         series: [{}, ...lines.map((_, i) => ({ stroke: palette[i], width: 2, points: { show: false }, spanGaps: false }))],
         hooks: {

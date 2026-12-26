@@ -73,6 +73,7 @@ export function OverviewPage() {
               <Service title="Management servers" href="topology" value={d.management} />
               <Service title="MySQL servers" href="mysql" value={d.mysql} />
               <Service title="REST servers" href="rest" value={d.rest} />
+              {d.lakeSync.configured && <Service title="lakeSync servers" href="sync" value={d.lakeSync} />}
             </div>
           </section>
           {d.findings.length > 0 && (

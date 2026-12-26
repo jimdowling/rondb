@@ -53,6 +53,7 @@ type Topology struct {
 	Management Tier `json:"management"`
 	MySQL      Tier `json:"mysql"`
 	REST       Tier `json:"rest"`
+	LakeSync   Tier `json:"lakeSync"`
 	// Others are connected clients that belong to no configured server.
 	Others []Client `json:"others"`
 
@@ -221,6 +222,25 @@ func buildTopology(c *config.Config, s *State, groups map[int]int) Topology {
 			}
 			ts.NodeIDs = claim(v.Address, sharesHost(*m, v.Address, func(o sources.RESTServer) string { return o.Address }), "rdrs2")
 			t.REST.add(ts, version)
+		}
+	}
+	t.LakeSync = tier(c.LakeSync.Tier)
+	if m := s.LakeSync.latest(); m != nil {
+		t.LakeSync.Stale = s.LakeSync.fresh() == nil
+		for _, v := range *m {
+			ts := TierServer{Name: v.Name, Address: v.Address, State: Up, Detail: v.Error}
+			switch {
+			case v.Metrics == nil:
+				ts.State = Down
+			case !v.Metrics.Ready:
+				ts.State, ts.Detail = Starting, v.NotReady
+			case v.Metrics.Leading || len(*m) == 1:
+				ts.Detail = "commits"
+			default:
+				ts.Detail = "stands by"
+			}
+			ts.NodeIDs = claim(v.Address, false, "lakesync")
+			t.LakeSync.add(ts, version)
 		}
 	}
 	if ndb != nil {

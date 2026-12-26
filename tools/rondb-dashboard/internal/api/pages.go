@@ -78,6 +78,9 @@ func newPage(st *collector.State) page {
 	if st.Topology.REST.Configured {
 		add("rest", st.REST.At, !st.Topology.REST.Stale, st.REST.Error)
 	}
+	if st.Topology.LakeSync.Configured {
+		add("lakeSync", st.LakeSync.At, !st.Topology.LakeSync.Stale, st.LakeSync.Error)
+	}
 	if ndb := st.FreshNDB(); ndb != nil {
 		p.missing(ndb.Missing)
 		if st.NDB.Interval > collector.Interval {
@@ -159,10 +162,11 @@ func (s *Server) overview(r *http.Request) (any, error) {
 		Management ready               `json:"management"`
 		MySQL      ready               `json:"mysql"`
 		REST       ready               `json:"rest"`
+		LakeSync   ready               `json:"lakeSync"`
 		Memory     []memory            `json:"memory"`
 		Series     collector.Series    `json:"series"`
 	}{newPage(st), st.Verdict, st.Findings, data, s.cfg.DataNodes.NodeGroups, s.cfg.DataNodes.ActiveReplicas,
-		readyOf(t.Management), readyOf(t.MySQL), readyOf(t.REST), mem,
+		readyOf(t.Management), readyOf(t.MySQL), readyOf(t.REST), readyOf(t.LakeSync), mem,
 		s.collector.Window(d, func(k string) string {
 			if v, ok := strings.CutPrefix(k, "cluster."); ok {
 				return v

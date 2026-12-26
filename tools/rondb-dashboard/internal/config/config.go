@@ -92,8 +92,31 @@ type Config struct {
 	Management Tier  `json:"management"`
 	MySQL      MySQL `json:"mysql"`
 	REST       Tier  `json:"rest"`
+	// LakeSync is optional too.
+	LakeSync LakeSync `json:"lakeSync"`
 	// Backups is optional: without a socket there is no backup agent.
 	Backups Backups `json:"backups"`
+}
+
+// LakeSync copies tables to Apache Iceberg.
+type LakeSync struct {
+	Tier
+	// LateAfterSeconds is the delay from which on a table is late, 300 if it
+	// is not set.
+	LateAfterSeconds int `json:"lateAfterSeconds"`
+	// Tables tells what the servers do not say about their tables.
+	Tables []SyncTable `json:"tables"`
+}
+
+type SyncTable struct {
+	Database string `json:"database"`
+	Table    string `json:"table"`
+	// Mode is append or mirror.
+	Mode string `json:"mode"`
+	// Deletes is record, ignore, or empty for the default of lakeSync.
+	Deletes string `json:"deletes"`
+	// Target is the name of the Iceberg table, only shown.
+	Target string `json:"target"`
 }
 
 // Backups describes the backups that a CronJob in Kubernetes makes. All but
@@ -143,7 +166,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("adminUsers: %q must be in allowedUsers too", u)
 		}
 	}
-	for name, t := range map[string]Tier{"management": c.Management, "mysql": c.MySQL.Tier, "rest": c.REST} {
+	for name, t := range map[string]Tier{"management": c.Management, "mysql": c.MySQL.Tier, "rest": c.REST, "lakeSync": c.LakeSync.Tier} {
 		for _, a := range t.Addresses {
 			if _, _, err := net.SplitHostPort(a); err != nil {
 				return fmt.Errorf("%s.addresses: %w", name, err)
@@ -151,6 +174,11 @@ func (c *Config) Validate() error {
 		}
 		if (t.TLS.ClientCertFile == "") != (t.TLS.ClientKeyFile == "") {
 			return fmt.Errorf("%s.tls: clientCertFile and clientKeyFile belong together", name)
+		}
+	}
+	for _, t := range c.LakeSync.Tables {
+		if t.Mode != "append" && t.Mode != "mirror" {
+			return fmt.Errorf("lakeSync.tables: the mode of %s.%s must be append or mirror", t.Database, t.Table)
 		}
 	}
 	return nil
