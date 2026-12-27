@@ -206,6 +206,52 @@ RS_Status BatchWriteOperations::setup_write_columns(ArenaMalloc *amalloc) {
 }
 
 /**
+ * Gives the columns that a ring-append does not name their default, as an
+ * INSERT does. The append overwrites the oldest row of a full ring, and a
+ * column that is not written keeps the value of that row.
+ *
+ * A ring with a TTL is left alone: NdbRingBufferWriter refuses a row that
+ * lacks a column there.
+ */
+void BatchWriteOperations::set_absent_ring_columns(WriteKeyOperation *key_op) {
+  const NdbDictionary::Table *table = key_op->m_tableDict;
+  if (table->isTTLEnabled()) {
+    return;
+  }
+  for (Uint32 i = 0; i < key_op->m_num_table_columns; i++) {
+    const NdbDictionary::Column *col = table->getColumn(i);
+    Uint8 bit = 1 << (i % 8);
+    if (col->getPrimaryKey() || i == (Uint32)table->getRingMetaColumnNo() ||
+        (key_op->m_bitmap_write_columns[i / 8] & bit) != 0) {
+      continue;
+    }
+    if (unlikely(col->getType() == NdbDictionary::Column::Blob ||
+                 col->getType() == NdbDictionary::Column::Text)) {
+      key_op->m_req.MarkInvalidOp(RS_CLIENT_ERROR(
+        std::string("ring-append is not available for a table with a BLOB or"
+                    " TEXT column: ") + col->getName()));
+      return;
+    }
+    unsigned int default_len = 0;
+    const void *default_value = col->getDefaultValue(&default_len);
+    if (default_value != nullptr) {
+      Uint32 offset;
+      bool found = NdbDictionary::getOffset(key_op->m_ndb_record, i, offset);
+      require(found);
+      memcpy(key_op->m_row + offset, default_value, default_len);
+    } else if (col->getNullable()) {
+      NdbDictionary::setNull(key_op->m_ndb_record, (char*)key_op->m_row, i, true);
+    } else {
+      key_op->m_req.MarkInvalidOp(RS_CLIENT_ERROR(
+        std::string("ring-append needs a value for the column ") +
+        col->getName() + ", which has no constant default"));
+      return;
+    }
+    key_op->m_bitmap_write_columns[i / 8] |= bit;
+  }
+}
+
+/**
  * Set up write operation using writeTuple
  *
  * @return status
@@ -246,6 +292,11 @@ RS_Status BatchWriteOperations::setup_write_operations(ArenaMalloc *amalloc) {
         req->MarkInvalidOp(status);
         break;
       }
+    }
+
+    if (unlikely(key_op->m_write_op_type == RDRS_WRITE_OP_RING_APPEND &&
+                 !req->IsInvalidOp())) {
+      set_absent_ring_columns(key_op);
     }
 
     if (unlikely(req->IsInvalidOp())) {

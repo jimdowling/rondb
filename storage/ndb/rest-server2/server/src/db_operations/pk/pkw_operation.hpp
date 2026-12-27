@@ -58,6 +58,7 @@ class BatchWriteOperations : public BaseBatchOperations {
 
   // Implementation of virtual methods from BaseBatchOperations
   BaseKeyOperation* get_key_op(Uint32 i) override { return &m_key_ops[i]; }
+  void set_absent_ring_columns(WriteKeyOperation *key_op);
   RS_Status allocate_key_ops(ArenaMalloc* amalloc, Uint32 numOps) override;
   bool is_ring_append(PKRRequest *req) override {
     return req->WriteOperationType() == RDRS_WRITE_OP_RING_APPEND;

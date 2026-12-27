@@ -243,3 +243,57 @@ func TestBatchWriteTimeOutOfRange(t *testing.T) {
 		t.Errorf("%d rows are left, want %d (%v)", rows, len(limits), err)
 	}
 }
+
+// An append to a full ring overwrites a row. The columns it does not name get
+// their default, not the value of the overwritten row.
+func TestBatchWriteRingAppendDefaults(t *testing.T) {
+	const ring = "stored_ring"
+	columns := "id INT NOT NULL, slot INT NOT NULL DEFAULT 0, meta VARBINARY(64), v VARCHAR(20), n INT, " +
+		"d INT NOT NULL DEFAULT 7, s VARCHAR(20) NOT NULL DEFAULT 'none', PRIMARY KEY (id, slot)"
+	create := func(table, columns string) {
+		t.Helper()
+		name := testdbs.DB004 + "." + table
+		if err := testutils.RunQueriesOnDataCluster(fmt.Sprintf("DROP TABLE IF EXISTS %[1]s; CREATE TABLE %[1]s (%[2]s) "+
+			"ENGINE=ndbcluster COMMENT='NDB_TABLE=MAX_ROWS_PER_PK=2@slot@meta';", name, columns)); err != nil {
+			t.Fatalf("create %s: %v", table, err)
+		}
+		t.Cleanup(func() { _ = testutils.RunQueriesOnDataCluster("DROP TABLE IF EXISTS " + name + ";") })
+	}
+	create(ring, columns)
+	create("stored_ring_required", "id INT NOT NULL, slot INT NOT NULL DEFAULT 0, meta VARBINARY(64), v INT, "+
+		"r INT NOT NULL, PRIMARY KEY (id, slot)")
+	mysql, err := testutils.CreateMySQLConnectionDataCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mysql.Close()
+
+	appendRow := func(table string, columns ...[2]any) int32 {
+		t.Helper()
+		return sendStoredOps(t, config.PK_HTTP_VERB, testutils.NewBatchWriteURL(),
+			storedOp{table, "ring-append", map[string]any{"id": 1}, columns})[0]
+	}
+	for i := 0; i < 2; i++ {
+		if code := appendRow(ring, [2]any{"v", "old"}, [2]any{"n", 42}, [2]any{"d", 42}, [2]any{"s", "old"}); code != http.StatusOK {
+			t.Fatalf("append %d is answered with %d", i, code)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if code := appendRow(ring, [2]any{"v", "new"}); code != http.StatusOK {
+			t.Fatalf("append %d without the other columns is answered with %d", i, code)
+		}
+		var rows int
+		if err := mysql.QueryRow(fmt.Sprintf(
+			"SELECT COUNT(*) FROM %s.%s WHERE id = 1 AND v = 'new' AND n IS NULL AND d = 7 AND s = 'none'",
+			testdbs.DB004, ring)).Scan(&rows); err != nil || rows != i+1 {
+			t.Errorf("%d rows have the defaults after %d appends without the other columns (%v)", rows, i+1, err)
+		}
+	}
+
+	if code := appendRow("stored_ring_required", [2]any{"v", 1}); code != http.StatusBadRequest {
+		t.Errorf("an append without a value for a column that has no default is answered with %d, want 400", code)
+	}
+	if code := appendRow("stored_ring_required", [2]any{"v", 1}, [2]any{"r", 1}); code != http.StatusOK {
+		t.Errorf("an append with every required column is answered with %d", code)
+	}
+}

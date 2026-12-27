@@ -410,7 +410,7 @@ func TestBatchWriteMissingReqField(t *testing.T) {
 		"the writeColumns section is", http.StatusBadRequest)
 }
 
-// Test invalid URL suffix (not pk-write, pk-update, or pk-insert)
+// Test invalid URL suffix (not pk-write, pk-update, pk-insert or ring-append)
 func TestBatchWriteInvalidURLSuffix(t *testing.T) {
 	tests := map[string]api.BatchWriteOperationTestInfo{
 		"invalid_suffix": {
@@ -431,7 +431,7 @@ func TestBatchWriteInvalidURLSuffix(t *testing.T) {
 					HttpCode: []int{http.StatusBadRequest},
 				},
 			},
-			ErrMsgContains: "pk-write, pk-update, or pk-insert",
+			ErrMsgContains: "pk-write, pk-update, pk-insert or ring-append",
 		},
 	}
 	batchWriteTestMultiple(t, tests)
