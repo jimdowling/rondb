@@ -76,7 +76,7 @@ class BatchWriteOperations : public BaseBatchOperations {
                                Uint32 rate_limit_identity_len);
    // Write-specific methods
    RS_Status setup_write_columns(ArenaMalloc *amalloc);
-   RS_Status setup_write_operations();
+   RS_Status setup_write_operations(ArenaMalloc *amalloc);
    RS_Status execute_ring_appends();
    /* True once the commit of a ring-append has been sent. The batch must not
     * be executed again after that, whatever became of it. */
