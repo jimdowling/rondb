@@ -222,6 +222,19 @@ if (op_error == NdbError::NoError) {
 }
 ```
 
+**Retries of `batchwrite` and `batchdelete`:** every operation has a transaction of its own. `reset_rolled_back_operations()` runs again only the operations that a temporary error rolled back; the ones that committed keep their result. The request as a whole is run again (`DATA_OP_RETRY_HANDLER`) only while `rerun_repeats_work()` is false.
+
+**An operation of a batch reply** has a `message` next to its `code` when the code is not 200 and the cause is not a missing row, for example a column that the table does not have:
+
+```json
+{"result": [
+  {"code": 404, "body": {"operationId": "1", "data": {}}},
+  {"code": 404, "message": "...", "body": {"operationId": "2", "data": {}}}
+]}
+```
+
+A 404 without a `message` is a row that does not exist.
+
 ## API Versioning
 
 The REST API supports two versions:
@@ -506,6 +519,7 @@ Tests for the `/0.1.0/batchwrite` endpoint supporting pk-write, pk-update, pk-in
 | `TestBatchWriteInvalidURLSuffix` | Invalid URL suffix error handling |
 | `TestBatchWriteNonExistentTable` | Non-existent table error (404) |
 | `TestBatchWriteNonExistentColumn` | Non-existent column error (400) |
+| `TestBatchRunsOnlyRolledBackRowsAgain` | A locked row in a batch of inserts or deletes does not repeat the other rows |
 
 ### Batchdelete Tests (`batchdelete/`)
 

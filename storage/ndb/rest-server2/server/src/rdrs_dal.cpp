@@ -270,6 +270,9 @@ RS_Status pk_batch_delete(void *amalloc_void,
                                         ndb_object,
                                         rate_limit_identity,
                                         rate_limit_identity_len);
+    if (pkdelete.rerun_repeats_work()) {
+      orc = DATA_CONN_OP_RETRY_COUNT;
+    }
   )
   rdrsRonDBConnectionPool->ReturnNdbObject(ndb_object,
                                            &status,
@@ -302,8 +305,7 @@ RS_Status pk_batch_write(void *amalloc_void,
                                        ndb_object,
                                        rate_limit_identity,
                                        rate_limit_identity_len);
-    if (unlikely(pkwrite.sent_ring_append_commit())) {
-      /* An append is not idempotent: no further attempt. */
+    if (pkwrite.rerun_repeats_work()) {
       orc = DATA_CONN_OP_RETRY_COUNT;
     }
   )

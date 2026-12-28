@@ -299,7 +299,7 @@ RS_Status BatchWriteOperations::setup_write_operations(ArenaMalloc *amalloc) {
       set_absent_ring_columns(key_op);
     }
 
-    if (unlikely(req->IsInvalidOp())) {
+    if (unlikely(req->IsInvalidOp()) || key_op->m_ndbOperation != nullptr) {
       continue;
     }
 
@@ -500,7 +500,7 @@ RS_Status BatchWriteOperations::execute_ring_appends() {
       continue;
     }
     key_op->m_ndbOperation = appended;
-    m_sent_ring_append_commit = true;
+    m_rerun_repeats_work = true;
     if (unlikely(trans->execute(NdbTransaction::Commit) != 0)) {
       req->MarkInvalidOp(RS_RONDB_SERVER_ERROR(trans->getNdbError(),
         std::string(rdrsErrorMessage(ERROR_WRITE_OPERATION_FAILED)) +
@@ -559,24 +559,27 @@ RS_Status BatchWriteOperations::perform_operation(
     }
     m_last_key = last_key;
 
-    DEB_NDB_WRITE("setup_transactions");
-    status = setup_transactions(rate_limit_identity, rate_limit_identity_len);
-    if (unlikely(status.http_code != SUCCESS)) {
-      handle_ndb_error(status);
-      return status;
-    }
-    DEB_NDB_WRITE("setup_write_operations");
-    status = setup_write_operations(amalloc);
-    if (unlikely(status.http_code != SUCCESS)) {
-      handle_ndb_error(status);
-      return status;
-    }
-    DEB_NDB_WRITE("execute");
-    status = execute();
-    if (unlikely(status.http_code != SUCCESS)) {
-      handle_ndb_error(status);
-      return status;
-    }
+    Uint32 attempt = 0;
+    do {
+      DEB_NDB_WRITE("setup_transactions");
+      status = setup_transactions(rate_limit_identity, rate_limit_identity_len);
+      if (unlikely(status.http_code != SUCCESS)) {
+        handle_ndb_error(status);
+        return status;
+      }
+      DEB_NDB_WRITE("setup_write_operations");
+      status = setup_write_operations(amalloc);
+      if (unlikely(status.http_code != SUCCESS)) {
+        handle_ndb_error(status);
+        return status;
+      }
+      DEB_NDB_WRITE("execute");
+      status = execute();
+      if (unlikely(status.http_code != SUCCESS)) {
+        handle_ndb_error(status);
+        return status;
+      }
+    } while (reset_rolled_back_operations(attempt++));
     status = execute_ring_appends();
     if (unlikely(status.http_code != SUCCESS)) {
       handle_ndb_error(status);

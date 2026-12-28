@@ -54,7 +54,6 @@ struct WriteKeyOperation : public BaseKeyOperation {
 class BatchWriteOperations : public BaseBatchOperations {
  private:
   struct WriteKeyOperation *m_key_ops;
-  bool m_sent_ring_append_commit = false;
 
   // Implementation of virtual methods from BaseBatchOperations
   BaseKeyOperation* get_key_op(Uint32 i) override { return &m_key_ops[i]; }
@@ -79,8 +78,5 @@ class BatchWriteOperations : public BaseBatchOperations {
    RS_Status setup_write_columns(ArenaMalloc *amalloc);
    RS_Status setup_write_operations(ArenaMalloc *amalloc);
    RS_Status execute_ring_appends();
-   /* True once the commit of a ring-append has been sent. The batch must not
-    * be executed again after that, whatever became of it. */
-   bool sent_ring_append_commit() const { return m_sent_ring_append_commit; }
 };
 #endif  // STORAGE_NDB_REST_SERVER2_SERVER_SRC_DB_OPERATIONS_PK_PKW_OPERATION_HPP_
