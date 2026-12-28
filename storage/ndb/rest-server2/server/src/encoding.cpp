@@ -561,6 +561,12 @@ RS_Status process_pkread_response(ArenaMalloc *amalloc,
     UintPtr messageIDXPtr = (UintPtr)respBuff + (UintPtr)messageIDX;
     message = std::string((char *)messageIDXPtr);
     response.addSizeJsonMessage();
+    /* A row that is not there needs no explanation; anything else that ends
+     * in 404, such as a column that is not there, must not look like it. */
+    if (status != drogon::HttpStatusCode::k200OK &&
+        message != ROW_NOT_FOUND_MESSAGE) {
+      response.setMessage(reinterpret_cast<const char *>(messageIDXPtr));
+    }
 #ifdef DEBUG_ENC_RESP
     if (status != 200) {
       DEB_ENC_RESP("message: %s", message.c_str());

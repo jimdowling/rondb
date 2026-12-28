@@ -77,6 +77,8 @@ static inline int bytes_for_ndb_str_len(int ndb_str_len) {
 #define PK_REQ_ALL_COLS_IDX   10
 #define PK_REQ_HEADER_END     48  // NOTE: Update this when you add / remove fields from  header
 
+#define ROW_NOT_FOUND_MESSAGE "NOT Found"
+
 // Primary Key Read Response Header Indexes
 #define PK_RESP_OP_TYPE_IDX    0
 #define PK_RESP_OP_STATUS_IDX  1

@@ -1181,7 +1181,7 @@ RS_Status BatchKeyOperations::write_response(Uint32 i, PKRResponse *resp,
     status = resp->SetStatus(SUCCESS, "OK");
   } else if (op_error.classification == NdbError::NoDataFound) {
     found = false;
-    status = resp->SetStatus(NOT_FOUND, "NOT Found");
+    status = resp->SetStatus(NOT_FOUND, ROW_NOT_FOUND_MESSAGE);
   } else {
     //  immediately fail the entire batch
     resp->SetStatus(SERVER_ERROR, op_error.message);

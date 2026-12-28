@@ -342,6 +342,63 @@ RS_Status PKReadParams::validate_columns(void) {
     drogon::HttpStatusCode::k200OK)).status;
 }
 
+static inline bool json_needs_escape(unsigned char c) {
+  return c < 0x20 || c == '"' || c == '\\';
+}
+
+/* Runs for every value of a reply: eight bytes at a time. The test of a word
+ * has no false negatives; a false positive only takes the slower way. */
+Uint32 json_escaped_len(const char *text, Uint32 len) {
+  constexpr Uint64 ones = 0x0101010101010101ULL;
+  constexpr Uint64 highs = 0x8080808080808080ULL;
+  Uint32 i = 0;
+  for (; i + 8 <= len; i += 8) {
+    Uint64 word;
+    memcpy(&word, text + i, 8);
+    const Uint64 quote = word ^ (ones * '"');
+    const Uint64 backslash = word ^ (ones * '\\');
+    if (unlikely((((word - ones * 0x20) & ~word) |
+                  ((quote - ones) & ~quote) |
+                  ((backslash - ones) & ~backslash)) & highs)) {
+      break;
+    }
+  }
+  Uint32 escaped_len = len;
+  for (; i < len; i++) {
+    const unsigned char c = text[i];
+    if (unlikely(json_needs_escape(c))) {
+      escaped_len += (c == '"' || c == '\\') ? 1 : 5;
+    }
+  }
+  return escaped_len;
+}
+
+char *json_escaped_copy(char *dst, const char *text, Uint32 len,
+                        Uint32 escaped_len) {
+  if (likely(escaped_len == len)) {
+    memcpy(dst, text, len);
+    return dst + len;
+  }
+  static const char hex[] = "0123456789abcdef";
+  for (Uint32 i = 0; i < len; i++) {
+    const unsigned char c = text[i];
+    if (!json_needs_escape(c)) {
+      *dst++ = c;
+      continue;
+    }
+    *dst++ = '\\';
+    if (c >= 0x20) {
+      *dst++ = c;
+      continue;
+    }
+    memcpy(dst, "u00", 3);
+    dst[3] = hex[c >> 4];
+    dst[4] = hex[c & 15];
+    dst += 5;
+  }
+  return dst;
+}
+
 void PKReadResponseJSON::to_string_single(char *json_buf,
                                           size_t &ret_size) const {
   char *buf = json_buf;
@@ -356,8 +413,7 @@ void PKReadResponseJSON::to_string_single(char *json_buf,
   buf += 16;
 
   if (opIdPtr != nullptr) {
-    memcpy(buf, opIdPtr, opIdLen);
-    buf += opIdLen;
+    buf = json_escaped_copy(buf, opIdPtr, opIdLen, opIdEscapedLen);
   }
   memcpy(buf, "\",\"data\":{", 10);
   buf += 10;
@@ -372,8 +428,8 @@ void PKReadResponseJSON::to_string_single(char *json_buf,
     *buf = '\"';
     buf++;
     ResultView res_view = result_view[i];
-    memcpy(buf, res_view.name_ptr, res_view.name_len);
-    buf += res_view.name_len;
+    buf = json_escaped_copy(buf, res_view.name_ptr, res_view.name_len,
+                            res_view.name_escaped_len);
     *buf = '\"';
     buf++;
     *buf = ':';
@@ -414,11 +470,18 @@ char* PKReadResponseJSON::to_string_batch(char *buf) const {
   memcpy(buf, &code_buf[0], code_char_count);
   buf += code_char_count;
 
+  if (unlikely(messagePtr != nullptr)) {
+    memcpy(buf, ",\"message\":\"", 12);
+    buf += 12;
+    buf = json_escaped_copy(buf, messagePtr, messageLen, messageEscapedLen);
+    *buf = '\"';
+    buf++;
+  }
+
   memcpy(buf, ",\"body\":{\"operationId\":\"", 24);
   buf += 24;
   if (opIdPtr != nullptr) {
-    memcpy(buf, opIdPtr, opIdLen);
-    buf += opIdLen;
+    buf = json_escaped_copy(buf, opIdPtr, opIdLen, opIdEscapedLen);
   }
   memcpy(buf, "\",\"data\":{", 10);
   buf += 10;
@@ -433,8 +496,8 @@ char* PKReadResponseJSON::to_string_batch(char *buf) const {
       buf++;
       *buf = '\"';
       buf++;
-      memcpy(buf, res_view.name_ptr, res_view.name_len);
-      buf += res_view.name_len;
+      buf = json_escaped_copy(buf, res_view.name_ptr, res_view.name_len,
+                              res_view.name_escaped_len);
       *buf = '\"';
       buf++;
       *buf = ':';

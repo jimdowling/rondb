@@ -115,10 +115,16 @@ inline Uint64 base64_encoded_len(Uint64 n) {
   return 4 * ((n + 2) / 3);
 }
 
+/* Length of len bytes of text inside a JSON string, and the copy of them. */
+Uint32 json_escaped_len(const char *text, Uint32 len);
+char *json_escaped_copy(char *dst, const char *text, Uint32 len,
+                        Uint32 escaped_len);
+
 struct ResultView {
   const char *name_ptr;
   const char *value_ptr;
   Uint32 name_len;
+  Uint32 name_escaped_len;
   Uint32 value_len;
   Uint32 data_type;
   bool quoted_flag;
@@ -151,6 +157,11 @@ class PKReadResponseJSON : public PKReadResponse {
   // json:"operationId" form:"operation-id" binding:"omitempty"
   const char *opIdPtr;
   Uint32 opIdLen;
+  Uint32 opIdEscapedLen;
+  // json:"message", in a batch only: why the operation was refused
+  const char *messagePtr;
+  Uint32 messageLen;
+  Uint32 messageEscapedLen;
   Uint32 num_values;
   // json:"data" form:"data" binding:"omitempty"
   ResultView *result_view;
@@ -165,6 +176,10 @@ class PKReadResponseJSON : public PKReadResponse {
     num_values = other.num_values;
     opIdPtr = other.opIdPtr;
     opIdLen = other.opIdLen;
+    opIdEscapedLen = other.opIdEscapedLen;
+    messagePtr = other.messagePtr;
+    messageLen = other.messageLen;
+    messageEscapedLen = other.messageEscapedLen;
     result_view = other.result_view;
     size_json = other.size_json;
   }
@@ -174,6 +189,10 @@ class PKReadResponseJSON : public PKReadResponse {
     num_values = other.num_values;
     opIdPtr = other.opIdPtr;
     opIdLen = other.opIdLen;
+    opIdEscapedLen = other.opIdEscapedLen;
+    messagePtr = other.messagePtr;
+    messageLen = other.messageLen;
+    messageEscapedLen = other.messageEscapedLen;
     result_view = other.result_view;
     size_json = other.size_json;
     return *this;
@@ -184,6 +203,10 @@ class PKReadResponseJSON : public PKReadResponse {
     code = drogon::HttpStatusCode::kUnknown;
     opIdPtr = nullptr;
     opIdLen = 0;
+    opIdEscapedLen = 0;
+    messagePtr = nullptr;
+    messageLen = 0;
+    messageEscapedLen = 0;
     num_values = numColumns;
     result_view = in_result_view;
     /**
@@ -199,13 +222,20 @@ class PKReadResponseJSON : public PKReadResponse {
   void setOperationID(const char *opId, Uint32 len) override {
     opIdPtr = opId;
     opIdLen = len;
-    size_json += len;
+    opIdEscapedLen = json_escaped_len(opId, len);
+    size_json += opIdEscapedLen;
   }
 
   void setOperationID(std::string_view str_view) override {
-    opIdPtr = str_view.data();
-    opIdLen = str_view.size();
-    size_json += str_view.size();
+    setOperationID(str_view.data(), str_view.size());
+  }
+
+  void setMessage(const char *message) {
+    messagePtr = message;
+    messageLen = strlen(message);
+    messageEscapedLen = json_escaped_len(message, messageLen);
+    // 13: ,"message":""
+    size_json += 13 + messageEscapedLen;
   }
 
   void setColumnData(Uint32 index,
@@ -230,6 +260,7 @@ class PKReadResponseJSON : public PKReadResponse {
                      Uint32 nsegs) {
     result_view[index].name_ptr = name;
     result_view[index].name_len = name_len;
+    result_view[index].name_escaped_len = json_escaped_len(name, name_len);
     result_view[index].value_ptr = value;
     result_view[index].value_len = value_len;
     result_view[index].quoted_flag = quoted;
@@ -242,7 +273,7 @@ class PKReadResponseJSON : public PKReadResponse {
       encoded_value_len = base64_encoded_len(value_len);
     }
     // 8 includes quoting for value
-    size_json += (8 + name_len + encoded_value_len);
+    size_json += (8 + result_view[index].name_escaped_len + encoded_value_len);
   }
 
   drogon::HttpStatusCode getStatusCode() const {
