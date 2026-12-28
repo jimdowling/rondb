@@ -70,23 +70,25 @@ func poolDB() string {
 	return "pool_db"
 }
 
-// opJSON is one batch sub-operation reading pool_db.small id=1. Without
-// readColumns the operation request reserves room for every column name of
-// the table, the largest a request can be; with them it is a few hundred
-// bytes.
-func opJSON(withColumns bool) string {
-	cols := ""
-	if withColumns {
-		cols = `,"readColumns":[{"column":"val"}]`
+// opJSON is one batch sub-operation reading pool_db.small id=1. With longKey
+// the key is a text of longKeyBytes that no row has. The server puts it into
+// the request buffer before it looks at the type of the column.
+func opJSON(longKey bool) string {
+	key := "1"
+	if longKey {
+		key = `"` + strings.Repeat("x", longKeyBytes) + `"`
 	}
-	return fmt.Sprintf(`{"method":"POST","relative-url":"%s/small/%s","body":{"filters":[{"column":"id","value":1}]%s}}`,
-		poolDB(), config.PK_DB_OPERATION, cols)
+	return fmt.Sprintf(`{"method":"POST","relative-url":"%s/small/%s","body":{"filters":[{"column":"id","value":%s}],"readColumns":[{"column":"val"}]}}`,
+		poolDB(), config.PK_DB_OPERATION, key)
 }
 
-func batchBody(n int, withColumns bool) string {
+// MaxOperationsPerBatchRequest of these stay below MaxHttpReqSize.
+const longKeyBytes = 12000
+
+func batchBody(n int, longKey bool) string {
 	ops := make([]string, n)
 	for i := range ops {
-		ops[i] = opJSON(withColumns)
+		ops[i] = opJSON(longKey)
 	}
 	return `{"operations":[` + strings.Join(ops, ",") + `]}`
 }
@@ -103,7 +105,7 @@ func smallReadOK(t *testing.T) {
 	testclient.SendHttpRequest(t, config.PK_HTTP_VERB, url, `{"filters":[{"column":"id","value":1}]}`, "", http.StatusOK)
 }
 
-// A batch of the maximum number of operations that name no columns needs
+// A batch of the maximum number of operations with long keys needs
 // far more request buffers than the cap: the server answers 503 naming the
 // pool, counts the rejection, keeps the pool within the cap, returns every
 // buffer it took, and serves the next small read.
@@ -111,7 +113,7 @@ func TestPoolExhaustedReturns503(t *testing.T) {
 	limits := requirePoolServer(t)
 	before := testutils.TakePoolSnapshot(t)
 
-	sendBatch(t, batchBody(int(limits.MaxOperationsPerBatchRequest), false), exhaustedMsg,
+	sendBatch(t, batchBody(int(limits.MaxOperationsPerBatchRequest), true), exhaustedMsg,
 		http.StatusServiceUnavailable)
 
 	after := testutils.TakePoolSnapshot(t)
@@ -136,7 +138,7 @@ func TestPoolShrinksAfterIdle(t *testing.T) {
 
 	grown := false
 	for n := 4; n <= int(limits.MaxOperationsPerBatchRequest); n *= 2 {
-		sendBatch(t, batchBody(n, false), "", http.StatusOK, http.StatusServiceUnavailable)
+		sendBatch(t, batchBody(n, true), "", http.StatusOK, http.StatusBadRequest, http.StatusServiceUnavailable)
 		snap := testutils.TakePoolSnapshot(t)
 		if snap.Req.Allocated > prealloc {
 			grown = true
@@ -232,20 +234,20 @@ func TestBatchParseErrorAfterValidOpReleasesBuffers(t *testing.T) {
 	before := testutils.TakePoolSnapshot(t)
 
 	// Value missing after the colon.
-	broken := `{"operations":[` + opJSON(true) + `,{"method":"POST","relative-url":"` + poolDB() +
+	broken := `{"operations":[` + opJSON(false) + `,{"method":"POST","relative-url":"` + poolDB() +
 		`/small/` + config.PK_DB_OPERATION + `","body":{"filters":[{"column":"id","value":}]}}]}`
 	sendBatch(t, broken, "", http.StatusBadRequest, http.StatusInternalServerError)
 	testutils.AssertPoolBalanced(t, before)
 
 	// Well-formed JSON, unknown column: rejected by the server either at
 	// parse time or per operation.
-	unknown := `{"operations":[` + opJSON(true) + `,{"method":"POST","relative-url":"` + poolDB() +
+	unknown := `{"operations":[` + opJSON(false) + `,{"method":"POST","relative-url":"` + poolDB() +
 		`/small/` + config.PK_DB_OPERATION + `","body":{"filters":[{"column":"no_such_col","value":1}]}}]}`
 	sendBatch(t, unknown, "", http.StatusOK, http.StatusBadRequest)
 	testutils.AssertPoolBalanced(t, before)
 
 	// Body cut off after the first operation.
-	truncated := `{"operations":[` + opJSON(true) + `,{"method":"POST","relative-url":"` + poolDB()
+	truncated := `{"operations":[` + opJSON(false) + `,{"method":"POST","relative-url":"` + poolDB()
 	sendBatch(t, truncated, "", http.StatusBadRequest, http.StatusInternalServerError)
 	testutils.AssertPoolBalanced(t, before)
 }

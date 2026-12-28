@@ -3,9 +3,8 @@
 # rdrs.3.1 (no auth, plain HTTP; see the companion .cnf) runs with a pool
 # capped at MaxBuffers=8 of each kind, PreAllocatedBuffers=2 and a 5 second
 # idle shrink. The Go driver in internal/integrationtests/bufferpool:
-#   - sends a batch whose operations name no columns, so each reserves the
-#     space for every column name of the table and the batch needs more
-#     request buffers than the cap: exactly one 503 "buffer pool exhausted",
+#   - sends a batch whose operations have long key values, so the batch
+#     needs more request buffers than the cap: exactly one 503 "buffer pool exhausted",
 #     the rejected counter moves, nothing leaks, and a small read still works;
 #   - grows the pool above PreAllocatedBuffers and watches rdrs_buffer_pool
 #     on /metrics report it back at PreAllocatedBuffers after the idle period;
