@@ -1,0 +1,194 @@
+# Scratch workflow of the fork: builds the REST server and tests it against a
+# one-node RonDB. Not for upstream.
+name: rdrs-dev
+on:
+  push:
+    branches: [RONDB-1203-ci]
+  workflow_dispatch:
+defaults:
+  run:
+    shell: bash
+jobs:
+  rdrs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [release]
+    env:
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "1"
+      TESTS: >-
+        process_setup_test buffer_manager_test limits_test buffer_chain_test time_util_test
+        float_format_test pk_value_unescape_test pkr_append_test feature_store_scan_test
+        error_handling_test ronsql_oom_test probe_server_http_test avro_json_test
+        json_parser_test table_schema_test parallel_for_test read_window_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk
+        run: |
+          cp -r .github/ci ../ci
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1; nproc; free -g | sed -n 2p
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential cmake ninja-build bison flex \
+            ccache golang-go wrk libaio-dev libaio1t64 libcurl4-openssl-dev libldap-dev liblz4-dev \
+            libncurses-dev libnuma-dev libprotobuf-dev libsasl2-dev libssl-dev libtirpc-dev libudev-dev \
+            libzstd-dev patchelf uuid-dev zlib1g-dev numactl python3-venv > /tmp/apt.log 2>&1 || { tail -30 /tmp/apt.log; exit 1; }
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libaio.so.1t64 /usr/lib/x86_64-linux-gnu/libaio.so.1
+          gcc --version | head -1; go version
+      - name: prometheus-cpp
+        run: |
+          git clone -q --depth 1 --recurse-submodules --shallow-submodules -b v1.3.0 https://github.com/jupp0r/prometheus-cpp.git ../prometheus-cpp
+          cmake -G Ninja -S ../prometheus-cpp -B ../prom-build -DBUILD_SHARED_LIBS=ON -DENABLE_TESTING=OFF -DCMAKE_BUILD_TYPE=Release > /tmp/prom.log 2>&1
+          ninja -C ../prom-build >> /tmp/prom.log 2>&1 && sudo ninja -C ../prom-build install >> /tmp/prom.log 2>&1 && sudo ldconfig || { tail -30 /tmp/prom.log; exit 1; }
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.kind }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.kind }}-
+      - name: Build rdrs2, of the base commit first
+        run: |
+          ccache -M 5G > /dev/null; ccache -z > /dev/null
+          extra=""; type=Release
+          if [ "${{ matrix.kind }}" = asan ]; then extra="-DWITH_ASAN=ON"; type=RelWithDebInfo; fi
+          build() {
+            cmake -G Ninja -S . -B ../build -DCMAKE_BUILD_TYPE=$type -DWITH_NDB=1 -DWITH_RDRS=1 -DWITH_SSL=system \
+              -DWITH_ROUTER=0 -DWITH_NDB_TEST=0 -DWITH_NDB_JAVA=OFF -DWITH_UNIT_TESTS=1 -DWITH_CURL=none \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache $extra > ../configure.log 2>&1 \
+              || { tail -60 ../configure.log; exit 1; }
+            ninja -C ../build rdrs2 > ../build.log 2>&1 || { grep -n -A30 "FAILED:" ../build.log | head -200; tail -5 ../build.log; exit 1; }
+            tail -1 ../build.log
+          }
+          base=$(cat ../ci/base-ref 2>/dev/null || true)
+          if [ "${{ matrix.kind }}" = release ] && [ -n "$base" ]; then
+            git fetch -q --depth 1 origin "$base" && git checkout -q FETCH_HEAD
+            build; cp ../build/bin/rdrs2 ../rdrs2.base; git checkout -q "$GITHUB_SHA"
+          fi
+          build; ls -l ../build/bin/rdrs2 ../rdrs2.base 2>/dev/null || true; ccache -s | grep -E "Hits|Misses" | head -4; df -h / | tail -1
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.kind }}-${{ github.run_id }}
+      - name: Build unit tests
+        run: |
+          ninja -C ../build $TESTS > ../tests-build.log 2>&1 || { grep -n -A30 "FAILED:" ../tests-build.log | head -200; exit 1; }
+          tail -1 ../tests-build.log
+      - name: Unit tests
+        run: |
+          # Two of the tests replace operator new to count its calls.
+          export ASAN_OPTIONS=alloc_dealloc_mismatch=0:detect_leaks=0
+          bad=0
+          for t in $TESTS; do
+            b=$(find ../build -name "$t" -type f -perm -u+x | head -1)
+            # Without the cluster of its MTR test, only these cases of the RonSQL driver run.
+            filter="*"; [ "$t" = ronsql_oom_test ] && filter="EntryPoints/RonSQLParserAllocationFailure.*:RonSQLDecimalParseOnly.*:RonSQLParserListStack.*:RonSQLParseOnlyInventory.*:RonSQLParseOnlyRejection.*:RonSQLHttpCode.*"
+            if (cd "$(dirname "$b")" && timeout 600 "./$t" --gtest_filter="$filter" > "/tmp/$t.log" 2>&1); then
+              echo "PASS $t: $(grep -E '^\[  PASSED|^\[==========\] [0-9]+ tests' /tmp/$t.log | tail -1)"
+            else echo "FAIL $t"; grep -nE "FAILED|ERROR|runtime error|AddressSanitizer" -A12 "/tmp/$t.log" | head -80; tail -15 "/tmp/$t.log"; bad=1; fi
+          done
+          exit $bad
+      - name: Start RonDB
+        if: always()
+        run: |
+          ../ci/cluster.sh > /tmp/cluster.log 2>&1 || { tail -60 /tmp/cluster.log; tail -40 ~/ndb/log/*out.log 2>/dev/null; exit 1; }
+          tail -16 /tmp/cluster.log
+      - name: Start the REST server
+        if: always()
+        run: |
+          ../ci/setup.sh
+          export ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:log_path=/work/run/rdrs/asan
+          echo "127.0.0.1 mysqld" | sudo tee -a /etc/hosts > /dev/null
+          python3 -m venv ~/v; ~/v/bin/pip -q install pymysql requests maturin pyarrow numpy pandas polars cryptography
+          if [ -x ../rdrs2.base ]; then
+            ../ci/rdrs.sh "$PWD/../rdrs2.base" base
+            echo "::group::Login and privilege tests on the base commit (failures are expected)"
+            ~/v/bin/python ../ci/auth_test.py || true
+            echo "::endgroup::"
+            ../ci/setup.sh
+          fi
+          ../ci/rdrs.sh "$PWD/../build/bin/rdrs2"
+      - name: Login and privilege tests
+        if: always()
+        run: ~/v/bin/python ../ci/auth_test.py
+      - name: Build hops
+        if: always()
+        run: |
+          git clone -q --depth 1 -b "$(cat ../ci/hops-ref)" https://github.com/jimdowling/hops.git ../hops
+          git -C ../hops log --oneline -1 | cut -c1-80
+          export CARGO_TARGET_DIR=$PWD/../hops-target
+          (cd ../hops && ~/v/bin/maturin build --release --strip -o ../wheel > /tmp/hops-build.log 2>&1) || { tail -30 /tmp/hops-build.log; exit 1; }
+          ~/v/bin/pip -q install ../wheel/*.whl
+          # The client before the changes under test, for the comparison below.
+          git clone -q https://github.com/jimdowling/hops.git ../hops-base
+          git -C ../hops-base checkout -q "$(cat ../ci/hops-base-ref)"
+          (cd ../hops-base && ~/v/bin/maturin build --release --strip -o ../wheel-base > /tmp/hops-base-build.log 2>&1) || { tail -30 /tmp/hops-base-build.log; exit 1; }
+          python3 -m venv ~/vold; ~/vold/bin/pip -q install ../wheel-base/*.whl pyarrow numpy
+      - name: hops against the server
+        if: always()
+        run: |
+          export HOPS_CHECK_HOST=localhost HOPS_CHECK_PORT=4416 HOPS_CHECK_CA_FILE=/work/run/rdrs/server.crt
+          export HOPS_CHECK_PASSWORD_FILE=/work/run/rdrs/password
+          cd ../hops; bad=0
+          HOPS_CHECK_DATABASE=authdb HOPS_CHECK_USER=auth_table HOPS_CHECK_COLUMN_USER=auth_column \
+            HOPS_CHECK_READER_USER=auth_role HOPS_CHECK_TYPES_TABLE=types ~/v/bin/python tests/integration/check.py || bad=1
+          HOPS_CHECK_DATABASE=hops_serving_it HOPS_CHECK_USER=hops_serving_it ~/v/bin/python tests/integration/serving_check.py || bad=1
+          exit $bad
+      - name: Benchmark tables
+        if: always()
+        run: |
+          cd ../hops/benchmarks/feature_store
+          export FSBENCH_RONDB_HOSTS=localhost:4416 FSBENCH_RONDB_USER=fsbench FSBENCH_RONDB_PASSWORD_FILE=/work/run/rdrs/password FSBENCH_RONDB_CA_FILE=/work/run/rdrs/server.crt
+          ~/v/bin/python load_rondb.py ddl --one-partition | ~/rondb-dist/bin/mysql -S /tmp/mysql.sock -uroot
+          ~/v/bin/python load_rondb.py load --processes 4 --customers 100000 --entities 40 | tail -4
+      - name: CPU of the REST server per request
+        if: always() && matrix.kind == 'release'
+        run: |
+          export ASAN_OPTIONS=detect_leaks=0
+          for round in 1 2 3; do
+            for which in base new; do
+              bin="$PWD/../build/bin/rdrs2"; [ $which = base ] && bin="$PWD/../rdrs2.base"
+              [ -x "$bin" ] || continue
+              ../ci/rdrs.sh "$bin" $which > /dev/null
+              ../ci/cpu.sh "$which vector 64 columns" 1 64 16 6
+              ../ci/cpu.sh "$which vector 4 columns" 1 4 16 6
+              ../ci/cpu.sh "$which batch 100 x 64" 100 64 8 6
+              ../ci/cpu.sh "$which batch 100 x 4" 100 4 8 6
+            done
+          done
+      - name: CPU of client and server per request, old and new client
+        if: always() && matrix.kind == 'release'
+        run: |
+          ../ci/rdrs.sh "$PWD/../build/bin/rdrs2" > /dev/null
+          export FSBENCH_RONDB_HOSTS=localhost:4416 FSBENCH_RONDB_USER=fsbench FSBENCH_RONDB_PASSWORD_FILE=/work/run/rdrs/password FSBENCH_RONDB_CA_FILE=/work/run/rdrs/server.crt
+          for round in 1 2 3; do
+            ~/vold/bin/python ../ci/client_cpu.py ../hops/benchmarks/feature_store 2 old
+            ~/v/bin/python ../ci/client_cpu.py ../hops/benchmarks/feature_store 2 new
+          done | tee /tmp/client_cpu.jsonl
+          python3 - <<'P'
+          import json, collections
+          best = collections.defaultdict(lambda: [1e9, 1e9])
+          for line in open("/tmp/client_cpu.jsonl"):
+              r = json.loads(line); b = best[r["case"], r["client"]]
+              b[0] = min(b[0], r["client_us"]); b[1] = min(b[1], r["server_us"])
+          for case in dict.fromkeys(c for c, _ in best):
+              o, n = best[case, "old"], best[case, "new"]
+              print(f"BEST {case:18} client {o[0]:7.1f} -> {n[0]:7.1f} us ({o[0]/n[0]:.2f}x)   server {o[1]:7.1f} -> {n[1]:7.1f} us ({o[1]/n[1]:.2f}x)")
+          P
+      - name: Go integration tests of the server
+        if: always()
+        run: |
+          export ASAN_OPTIONS=detect_leaks=0:abort_on_error=0:log_path=/work/run/go/asan
+          ../ci/go_suite.sh "$PWD/../build/bin/rdrs2" pkread batchpkread batchwrite batchdelete batchcomprehensive
+          for f in /work/run/go/asan*; do [ -f "$f" ] && { echo "==== $f"; head -60 "$f"; }; done; true
+      - name: Sanitizer reports and server log
+        if: always()
+        run: |
+          ls -la /work/run/rdrs/ | head -30
+          for f in /work/run/rdrs/asan* /work/run/rdrs/ubsan*; do [ -f "$f" ] && { echo "==== $f"; head -80 "$f"; }; done
+          grep -nE "runtime error|AddressSanitizer|ERROR" /work/run/rdrs/*.log | head -60 || true
+          tail -15 /work/run/rdrs/rdrs.log
