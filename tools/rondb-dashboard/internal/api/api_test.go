@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/collector"
+	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/config"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/demo"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/mgm"
 	"github.com/logicalclocks/rondb/tools/rondb-dashboard/internal/sources"
@@ -228,6 +229,33 @@ func TestLimiter(t *testing.T) {
 	}
 	if !l.begin("ok", "9") {
 		t.Error("successful logins count")
+	}
+}
+
+func TestClientBehindAProxy(t *testing.T) {
+	for _, x := range []struct {
+		behind bool
+		header []string
+		want   string
+	}{
+		{false, []string{"203.0.113.7"}, "10.0.0.1"},
+		{true, nil, "10.0.0.1"},
+		{true, []string{"203.0.113.7"}, "203.0.113.7"},
+		{true, []string{"198.51.100.1, 203.0.113.7"}, "203.0.113.7"},
+		{true, []string{"198.51.100.1", "203.0.113.7"}, "203.0.113.7"},
+		{true, []string{"203.0.113.7, junk"}, "10.0.0.1"},
+		{true, []string{"2001:DB8::1"}, "2001:db8::1"},
+		{true, []string{"203.0.113.7:4711"}, "203.0.113.7"},
+	} {
+		s := &Server{cfg: &config.Config{BehindProxy: x.behind}}
+		r := httptest.NewRequest("POST", "/api/login", nil)
+		r.RemoteAddr = "10.0.0.1:5000"
+		for _, h := range x.header {
+			r.Header.Add("X-Forwarded-For", h)
+		}
+		if got := s.client(r); got != x.want {
+			t.Errorf("behind=%v %q: %s, want %s", x.behind, x.header, got, x.want)
+		}
 	}
 }
 

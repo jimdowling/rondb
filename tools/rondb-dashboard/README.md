@@ -63,6 +63,7 @@ UI development: `rondb-dashboard --demo degraded`, and `pnpm --dir ui dev` next 
 | `listen` | Default `127.0.0.1:8480` |
 | `certFile`, `keyFile` | Certificate of the dashboard, read again when the file changes |
 | `allowPlainHttp` | Serve without a certificate, on a loopback address only |
+| `behindProxy` | Take the address of the client from the last entry of `X-Forwarded-For`, for the log and the limit of failed logins. Only behind a proxy that sets the header and cannot be bypassed |
 | `allowedUsers` | MySQL accounts that may log in. Empty admits nobody |
 | `adminUsers` | Those of `allowedUsers` that may change something. Empty makes the dashboard read-only |
 | `backups` | Written by the Helm chart: `socket` of the backup agent, `namespace`, `cronJob`, `remote` (as rclone names it), `location` and `retention` |

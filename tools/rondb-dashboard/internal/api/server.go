@@ -34,6 +34,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -165,7 +166,7 @@ func (s *Server) change(h func(user, client string, r *http.Request) (any, error
 			fail(w, http.StatusUnauthorized, "log in first")
 			return
 		}
-		client, _, _ := net.SplitHostPort(r.RemoteAddr)
+		client := s.client(r)
 		if !s.cfg.MayChange(user) {
 			slog.Warn("change refused", "user", user, "client", client, "path", r.URL.Path)
 			fail(w, http.StatusForbidden, "This account may only look. The administrators of the dashboard are in its configuration.")
@@ -208,7 +209,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "malformed request")
 		return
 	}
-	client, _, _ := net.SplitHostPort(r.RemoteAddr)
+	client := s.client(r)
 	if !s.limiter.begin(in.User, client) {
 		fail(w, http.StatusTooManyRequests, "Too many failed logins. Try again in a few minutes.")
 		return
@@ -253,6 +254,28 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	c.MaxAge = -1
 	http.SetCookie(w, c)
 	reply(w, http.StatusOK, struct{}{})
+}
+
+// client is the address that failed logins are counted for and that is logged.
+func (s *Server) client(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if !s.cfg.BehindProxy {
+		return host
+	}
+	v := r.Header.Values("X-Forwarded-For")
+	if len(v) == 0 {
+		return host
+	}
+	// The entries before the last one are what the client sent.
+	last := v[len(v)-1]
+	last = strings.TrimSpace(last[strings.LastIndex(last, ",")+1:])
+	if a, err := netip.ParseAddrPort(last); err == nil {
+		return a.Addr().String()
+	}
+	if ip, err := netip.ParseAddr(last); err == nil {
+		return ip.String()
+	}
+	return host
 }
 
 // sameOrigin requires the Origin header, which browsers send with every POST.

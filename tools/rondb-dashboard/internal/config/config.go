@@ -80,6 +80,10 @@ type Config struct {
 	// AllowPlainHTTP permits to listen without a certificate, on a loopback
 	// address only.
 	AllowPlainHTTP bool `json:"allowPlainHttp"`
+	// BehindProxy takes the address of the client from the last entry of
+	// X-Forwarded-For. Only for a proxy that sets it and that nobody can
+	// bypass, since clients can send the header too.
+	BehindProxy bool `json:"behindProxy"`
 	// AllowedUsers are the MySQL accounts that may log in. Empty admits nobody.
 	AllowedUsers []string `json:"allowedUsers"`
 	// AdminUsers are those of AllowedUsers that may also change quotas and
