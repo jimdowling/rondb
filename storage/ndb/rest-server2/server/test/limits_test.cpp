@@ -40,6 +40,7 @@
 #include "db_operations/pk/pkr_request.hpp"
 #include "db_operations/pk/pkr_response.hpp"
 #include "encoding.hpp"
+#include "error_strings.h"
 #include "mystring.hpp"
 #include "pk_data_structs.hpp"
 #include "rdrs_const.h"
@@ -311,4 +312,89 @@ TEST(Limits, JsonSizeOfLargestSpilledBlob) {
     EXPECT_GE(json.getSizeJson() - before, encoded + 2) << "n = " << n;
     EXPECT_EQ(base64_encoded_len(n), encoded);
   }
+}
+
+namespace {
+
+PKReadParams read_of(const std::vector<std::string> &filters,
+                     const std::vector<std::string> &columns) {
+  PKReadParams params;
+  for (const std::string &name : filters) {
+    PKReadFilter filter;
+    filter.column = name;
+    params.filters.push_back(filter);
+  }
+  for (const std::string &name : columns) {
+    PKReadReadColumn column;
+    column.column = name;
+    params.readColumns.push_back(column);
+  }
+  return params;
+}
+
+}  // namespace
+
+/* The names of a request are checked for repeats on every request, in a
+ * table on the stack for up to 256 names and on the heap above that. */
+TEST(Limits, RepeatedColumnNamesAreRefused) {
+  std::vector<std::string> names;
+  for (int i = 0; i < 700; i++) {
+    names.push_back("c" + std::to_string(i));
+  }
+  for (size_t count : {0U, 1U, 2U, 64U, 255U, 256U, 257U, 700U}) {
+    std::vector<std::string> columns(names.begin(), names.begin() + count);
+    std::vector<std::string> filters = {"k1", "k2"};
+    PKReadParams unique = read_of(filters, columns);
+    EXPECT_EQ(unique.validate_columns().http_code, SUCCESS) << count;
+    if (count == 0) {
+      continue;
+    }
+    // A read column that is there twice, first and last of the list.
+    for (size_t repeated : {size_t{0}, count - 1}) {
+      std::vector<std::string> twice = columns;
+      twice.push_back(columns[repeated]);
+      PKReadParams params = read_of(filters, twice);
+      EXPECT_EQ(params.validate_columns().code, ERROR_UNIQUE_READ_COLUMN) << count;
+    }
+    // A read column that is a filter column.
+    std::vector<std::string> with_key = columns;
+    with_key.push_back("k2");
+    PKReadParams params = read_of(filters, with_key);
+    EXPECT_EQ(params.validate_columns().code, ERROR_INVALID_READ_COLUMNS) << count;
+  }
+  std::vector<std::string> same_filter = {"k1", "k2", "k1"};
+  std::vector<std::string> one = {"a"};
+  PKReadParams params = read_of(same_filter, one);
+  EXPECT_EQ(params.validate_columns().code, ERROR_UNIQUE_FILTER);
+  // Names that differ only in case or length are different names.
+  std::vector<std::string> near = {"a", "A", "aa", "a "};
+  std::vector<std::string> key = {"k"};
+  PKReadParams distinct = read_of(key, near);
+  EXPECT_EQ(distinct.validate_columns().http_code, SUCCESS);
+}
+
+/* An identifier is ASCII or UTF-8 up to U+FFFF, without U+0000. A character
+ * that the end of the name cuts off is refused without reading past it. */
+TEST(Limits, IdentifierCharacters) {
+  auto valid = [](const std::string &name) {
+    // A copy that ends exactly at its last byte, for the sanitizers.
+    std::vector<char> exact(name.begin(), name.end());
+    return validate_db_identifier(std::string_view(exact.data(), exact.size())).http_code ==
+           SUCCESS;
+  };
+  EXPECT_TRUE(valid("customer_id"));
+  EXPECT_TRUE(valid("a b$c-d"));
+  EXPECT_TRUE(valid("\x01\x7f"));
+  EXPECT_TRUE(valid("caf\xc3\xa9"));           // U+00E9
+  EXPECT_TRUE(valid("\xe2\x82\xac" "price"));  // U+20AC
+  EXPECT_TRUE(valid("\xef\xbf\xbf"));          // U+FFFF
+  EXPECT_FALSE(valid(""));
+  EXPECT_FALSE(valid(std::string("a\0b", 3)));
+  EXPECT_FALSE(valid("\xf0\x90\x80\x80"));     // U+10000
+  EXPECT_FALSE(valid("a\xc3"));
+  EXPECT_FALSE(valid("a\xe2\x82"));
+  EXPECT_FALSE(valid("a\xf0\x90\x80"));
+  EXPECT_FALSE(valid("a\x80"));
+  EXPECT_FALSE(valid(std::string(65, 'a')));
+  EXPECT_TRUE(valid(std::string(64, 'a')));
 }

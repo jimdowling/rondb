@@ -25,7 +25,10 @@
 #include <util/require.h>
 #include <libbase64.h>
 
+#include <cstring>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <EventLogger.hpp>
 
 extern EventLogger *g_eventLogger;
@@ -39,22 +42,28 @@ std::string to_string(DataReturnType drt) {
   }
 }
 
+// Returns 0, which no identifier may contain, for a character that is cut
+// off by the end of the string.
 Uint32 decode_utf8_to_unicode(const std::string_view &str, size_t &i) {
   Uint32 codepoint = 0;
+  const size_t left = str.size() - i;
   if ((str[i] & 0x80) == 0) {
     // 1-byte character
     codepoint = str[i];
   } else if ((str[i] & 0xE0) == 0xC0) {
     // 2-byte character
+    if (left < 2) return 0;
     codepoint = (str[i] & 0x1F) << 6 | (str[i + 1] & 0x3F);
     i += 1;
   } else if ((str[i] & 0xF0) == 0xE0) {
     // 3-byte character
+    if (left < 3) return 0;
     codepoint = (str[i] & 0x0F) << 12 | (str[i + 1] & 0x3F) << 6 |
                 (str[i + 2] & 0x3F);
     i += 2;
   } else if ((str[i] & 0xF8) == 0xF0) {
     // 4-byte character
+    if (left < 4) return 0;
     codepoint = (str[i] & 0x07) << 18 | (str[i + 1] & 0x3F) << 12 |
                 (str[i + 2] & 0x3F) << 6 | (str[i + 3] & 0x3F);
     i += 3;
@@ -78,7 +87,13 @@ RS_Status validate_db_identifier(const std::string_view &identifier) {
   // https://dev.mysql.com/doc/refman/8.0/en/identifiers.html
   // ASCII: U+0001 .. U+007F
   // Extended: U+0080 .. U+FFFF
-  for (size_t i = 0; i < identifier.length(); ++i) {
+  // Most names are ASCII, which needs no decoding.
+  size_t ascii = 0;
+  while (ascii < identifier.length() &&
+         static_cast<unsigned char>(identifier[ascii]) - 1U < 0x7FU) {
+    ascii++;
+  }
+  for (size_t i = ascii; i < identifier.length(); ++i) {
     Uint32 code = decode_utf8_to_unicode(identifier, i);
 
     if (code < 0x01 || code > 0xFFFF) {
@@ -185,7 +200,7 @@ RS_Status validate_column(const std::string_view column) {
 }
 
 RS_Status validate_operation_id(const std::string &opId) {
-  Uint32 operationIdMaxSize = AllConfigs::get_all().internal.operationIdMaxSize;
+  Uint32 operationIdMaxSize = globalConfigs.internal.operationIdMaxSize;
   if (static_cast<Uint32>(opId.length()) > operationIdMaxSize) {
     return CRS_Status(static_cast<HTTP_CODE>(
       drogon::HttpStatusCode::k400BadRequest),
@@ -303,40 +318,61 @@ RS_Status PKReadParams::validate() {
 }
 
 RS_Status PKReadParams::validate_columns(void) {
-  // make sure that the columns are unique
-  std::unordered_map<std::string_view, bool> existingFilters;
-  for (auto &filter : filters) {
-    if (unlikely(existingFilters.find(filter.column) !=
-        existingFilters.end())) {
-      return CRS_Status(static_cast<HTTP_CODE>(
-        drogon::HttpStatusCode::k400BadRequest),
-          ERROR_UNIQUE_FILTER,
-          (std::string(rdrsErrorMessage(ERROR_UNIQUE_FILTER)) + ": " +
-          std::string(filter.column)).c_str()).status;
-    }
-    existingFilters[filter.column] = true;
+  // The filter columns are unique, the read columns are unique, and no
+  // read column is a filter column. This runs for every request, so the
+  // names seen are kept in an open-addressing table of their positions,
+  // filters first, that is at most half full and on the stack for all but
+  // the widest requests.
+  const size_t num_filters = filters.size();
+  const size_t total = num_filters + readColumns.size();
+  auto name_of = [&](size_t position) -> std::string_view {
+    return position < num_filters ? filters[position].column
+                                  : readColumns[position - num_filters].column;
+  };
+  constexpr size_t kStackSlots = 512;
+  size_t slots = 16;
+  while (slots < 2 * total) {
+    slots <<= 1;
   }
-  // make sure that the filter columns and read columns do not overlap
-  // and read cols are unique
-  std::unordered_map<std::string_view, bool> existingCols;
-  for (auto &readColumn : readColumns) {
-    if (unlikely(existingFilters.find(readColumn.column) !=
-        existingFilters.end())) {
-      return CRS_Status(static_cast<HTTP_CODE>(
-        drogon::HttpStatusCode::k400BadRequest),
-          ERROR_INVALID_READ_COLUMNS,
-          (std::string(rdrsErrorMessage(ERROR_INVALID_READ_COLUMNS)) + ". '" +
-           std::string(readColumn.column) +
-           "' already included in filter").c_str()).status;
-    }
-    if (unlikely(existingCols.find(readColumn.column) != existingCols.end())) {
+  Uint32 stack_table[kStackSlots];
+  std::unique_ptr<Uint32[]> heap_table;
+  Uint32 *table = stack_table;
+  if (unlikely(slots > kStackSlots)) {
+    heap_table.reset(new Uint32[slots]);
+    table = heap_table.get();
+  }
+  memset(table, 0, slots * sizeof(Uint32));
+  const size_t mask = slots - 1;
+  for (size_t position = 0; position < total; position++) {
+    const std::string_view name = name_of(position);
+    size_t slot = std::hash<std::string_view>{}(name) & mask;
+    for (; table[slot] != 0; slot = (slot + 1) & mask) {
+      const size_t seen = table[slot] - 1;
+      if (likely(name_of(seen) != name)) {
+        continue;
+      }
+      if (position < num_filters) {
+        return CRS_Status(static_cast<HTTP_CODE>(
+          drogon::HttpStatusCode::k400BadRequest),
+            ERROR_UNIQUE_FILTER,
+            (std::string(rdrsErrorMessage(ERROR_UNIQUE_FILTER)) + ": " +
+            std::string(name)).c_str()).status;
+      }
+      if (seen < num_filters) {
+        return CRS_Status(static_cast<HTTP_CODE>(
+          drogon::HttpStatusCode::k400BadRequest),
+            ERROR_INVALID_READ_COLUMNS,
+            (std::string(rdrsErrorMessage(ERROR_INVALID_READ_COLUMNS)) + ". '" +
+             std::string(name) +
+             "' already included in filter").c_str()).status;
+      }
       return CRS_Status(static_cast<HTTP_CODE>(
         drogon::HttpStatusCode::k400BadRequest),
           ERROR_UNIQUE_READ_COLUMN,
-          (std::string(rdrsErrorMessage(ERROR_UNIQUE_READ_COLUMN)) + 
-           ": " + std::string(readColumn.column)).c_str()).status;
+          (std::string(rdrsErrorMessage(ERROR_UNIQUE_READ_COLUMN)) +
+           ": " + std::string(name)).c_str()).status;
     }
-    existingCols[readColumn.column] = true;
+    table[slot] = static_cast<Uint32>(position + 1);
   }
   return CRS_Status(static_cast<HTTP_CODE>(
     drogon::HttpStatusCode::k200OK)).status;

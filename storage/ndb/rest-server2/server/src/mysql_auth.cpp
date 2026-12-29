@@ -61,6 +61,12 @@ constexpr Int64 kRetryServerAfterMS = 1000;
 // Bounds on what one process remembers.
 constexpr size_t kMaxDecisionsPerUser = 4096;
 constexpr size_t kMaxFailureRecords = 100000;
+constexpr size_t kMaxAnswersPerThread = 256;
+// Requests that have to ask the MySQL server take one of these locks, chosen
+// by user name, first. A user is asked about by one request at a time, the
+// others then find the answer cached, and the server gets at most this many
+// logins at once from this process.
+constexpr size_t kLoginLocks = 16;
 
 using Fingerprint = std::array<unsigned char, 32>;
 
@@ -101,6 +107,8 @@ struct User {
   Fingerprint fingerprint{};
   // When the MySQL server last accepted the password behind `fingerprint`.
   Int64 login_checked_ms = 0;
+  // The user part of the account the MySQL server logged the user in as.
+  std::string account;
   std::unordered_map<std::string, Decision> decisions;
   // Set while one request refreshes answers that are still usable, so that
   // the others go on with the cached ones.
@@ -120,6 +128,7 @@ struct State {
   std::unordered_map<std::string, Failures> failures;
   std::atomic<Int64> server_unreachable_until_ms{0};
   std::set<std::string> admin_users;
+  std::array<std::mutex, kLoginLocks> login_locks;
 };
 
 State *g_state = nullptr;
@@ -156,20 +165,71 @@ bool credentials_of(const drogon::HttpRequestPtr &req, std::string *user,
   return true;
 }
 
-Fingerprint fingerprint_of(const std::string &user, const std::string &password) {
+/*
+HMAC-SHA256 under the key of this process, with the two key blocks hashed
+once per thread instead of on every request.
+*/
+class KeyedHash {
+ public:
+  ~KeyedHash() {
+    EVP_MD_CTX_free(inner_);
+    EVP_MD_CTX_free(outer_);
+    EVP_MD_CTX_free(work_);
+  }
+
   // The user name is part of the message so that two users with the same
-  // password do not share a fingerprint.
-  std::string message = user;
-  message.push_back('\0');
-  message += password;
-  Fingerprint out{};
-  unsigned len = 0;
-  HMAC(EVP_sha256(), g_state->hmac_key, sizeof(g_state->hmac_key),
-       reinterpret_cast<const unsigned char *>(message.data()), message.size(),
-       out.data(), &len);
-  OPENSSL_cleanse(message.data(), message.size());
-  return out;
-}
+  // password do not share a fingerprint. False if OpenSSL fails.
+  bool fingerprint(const std::string &user, const std::string &password, Fingerprint *out) {
+    if (!ready_ && !init()) {
+      return false;
+    }
+    const unsigned char separator = 0;
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned len = 0;
+    bool done =
+        EVP_MD_CTX_copy_ex(work_, inner_) == 1 &&
+        EVP_DigestUpdate(work_, user.data(), user.size()) == 1 &&
+        EVP_DigestUpdate(work_, &separator, 1) == 1 &&
+        EVP_DigestUpdate(work_, password.data(), password.size()) == 1 &&
+        EVP_DigestFinal_ex(work_, digest, &len) == 1 && len == out->size() &&
+        EVP_MD_CTX_copy_ex(work_, outer_) == 1 &&
+        EVP_DigestUpdate(work_, digest, len) == 1 &&
+        EVP_DigestFinal_ex(work_, out->data(), &len) == 1 && len == out->size();
+    OPENSSL_cleanse(digest, sizeof(digest));
+    return done;
+  }
+
+ private:
+  bool init() {
+    constexpr size_t kBlock = 64;
+    static_assert(sizeof(g_state->hmac_key) <= kBlock, "the key fits one block");
+    inner_ = EVP_MD_CTX_new();
+    outer_ = EVP_MD_CTX_new();
+    work_ = EVP_MD_CTX_new();
+    if (inner_ == nullptr || outer_ == nullptr || work_ == nullptr) {
+      return false;
+    }
+    unsigned char block[kBlock];
+    bool done = true;
+    for (int pass = 0; pass < 2 && done; pass++) {
+      memset(block, pass == 0 ? 0x36 : 0x5c, sizeof(block));
+      for (size_t i = 0; i < sizeof(g_state->hmac_key); i++) {
+        block[i] ^= g_state->hmac_key[i];
+      }
+      EVP_MD_CTX *context = pass == 0 ? inner_ : outer_;
+      done = EVP_DigestInit_ex(context, EVP_sha256(), nullptr) == 1 &&
+             EVP_DigestUpdate(context, block, sizeof(block)) == 1;
+    }
+    OPENSSL_cleanse(block, sizeof(block));
+    ready_ = done;
+    return done;
+  }
+
+  EVP_MD_CTX *inner_ = nullptr;
+  EVP_MD_CTX *outer_ = nullptr;
+  EVP_MD_CTX *work_ = nullptr;
+  bool ready_ = false;
+};
 
 bool same(const Fingerprint &a, const Fingerprint &b) {
   return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
@@ -197,17 +257,75 @@ std::vector<std::string_view> columns_of(const Access &access) {
   return columns;
 }
 
+// Appends a name with its length, so that no two lists of names give the
+// same bytes.
+void append_name(std::string *key, std::string_view name) {
+  const Uint32 length = static_cast<Uint32>(name.size());
+  key->append(reinterpret_cast<const char *>(&length), sizeof(length));
+  key->append(name);
+}
+
+void append_access(std::string *key, const Access &access,
+                   const std::vector<std::string_view> &columns) {
+  key->push_back(static_cast<char>('0' + access.privilege));
+  append_name(key, access.db);
+  append_name(key, access.table);
+  const Uint32 count = static_cast<Uint32>(columns.size());
+  key->append(reinterpret_cast<const char *>(&count), sizeof(count));
+  for (std::string_view column : columns) {
+    append_name(key, column);
+  }
+}
+
 std::string cache_key(const Access &access,
                       const std::vector<std::string_view> &columns) {
   std::string key;
-  key.push_back(static_cast<char>('0' + access.privilege));
-  key.append(access.db).push_back('\0');
-  key.append(access.table).push_back('\0');
-  for (std::string_view column : columns) {
-    key.append(column).push_back('\0');
-  }
+  append_access(&key, access, columns);
   return key;
 }
+
+// The columns an access is about, as the request listed them.
+const std::vector<std::string_view> &listed_columns(const Access &access) {
+  static const std::vector<std::string_view> none;
+  return access.columns == nullptr || access.privilege == PRIV_DELETE ? none : *access.columns;
+}
+
+// False for an access that is refused whatever the user's privileges are.
+bool can_be_granted(const Access &access) {
+  if (access.db == "mysql" || access.db.empty() || access.table.empty() ||
+      access.db.find('\0') != std::string_view::npos ||
+      access.table.find('\0') != std::string_view::npos) {
+    return false;
+  }
+  const std::vector<std::string_view> &columns = listed_columns(access);
+  if ((access.privilege == PRIV_INSERT || access.privilege == PRIV_UPDATE) && columns.empty()) {
+    return false;
+  }
+  for (std::string_view column : columns) {
+    if (column.empty() || column.find('\0') != std::string_view::npos) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/*
+Answers this thread has given, by password fingerprint and the accesses as the
+request listed them. An answer is kept only until the first of the answers of
+the MySQL server it was made from is CacheSoftTTLMS old, so it is never used
+longer than those are. It saves sorting the names and the shared cache's locks.
+*/
+struct ThreadAnswers {
+  struct Answer {
+    bool allowed = false;
+    Int64 fresh_until_ms = 0;
+  };
+  KeyedHash hash;
+  std::unordered_map<std::string, Answer> answers;
+  std::string signature;
+};
+
+thread_local ThreadAnswers t_answers;
 
 /*
 A statement that needs exactly the access's privilege to be prepared. It is
@@ -275,9 +393,9 @@ class Connection {
     }
   }
 
-  // Returns 0, or the error number of the failed step. Also runs `DO 1`,
-  // which a login with an expired password is allowed to make but not to
-  // complete.
+  // Returns 0, or the error number of the failed step. Also asks which
+  // account the server chose, a statement that a login with an expired
+  // password is allowed to make but not to complete.
   unsigned open(const std::string &user, const std::string &password) {
     mysql_ = mysql_init(nullptr);
     if (mysql_ == nullptr) {
@@ -307,11 +425,29 @@ class Connection {
                            0) == nullptr) {
       return error();
     }
-    if (mysql_real_query(mysql_, "DO 1", 4) != 0) {
+    static const char kWho[] = "SELECT CURRENT_USER()";
+    if (mysql_real_query(mysql_, kWho, sizeof(kWho) - 1) != 0) {
       return error();
     }
-    return 0;
+    MYSQL_RES *result = mysql_store_result(mysql_);
+    if (result == nullptr) {
+      return error();
+    }
+    MYSQL_ROW row = mysql_fetch_row(result);
+    unsigned long *lengths = row == nullptr ? nullptr : mysql_fetch_lengths(result);
+    bool found = row != nullptr && row[0] != nullptr && lengths != nullptr;
+    if (found) {
+      // user@host. A host has no '@'; a user name can have one.
+      std::string_view account(row[0], lengths[0]);
+      account_.assign(account.substr(0, account.rfind('@')));
+    }
+    mysql_free_result(result);
+    return found ? 0 : static_cast<unsigned>(CR_UNKNOWN_ERROR);
   }
+
+  // The user part of the account of this login. It is not the name the
+  // client gave when the server matched an anonymous or a proxied account.
+  const std::string &account() const { return account_; }
 
   // Prepares the statement and drops it again. Returns 0 or the error number.
   unsigned prepare(const std::string &sql) {
@@ -337,6 +473,7 @@ class Connection {
   }
 
   MYSQL *mysql_ = nullptr;
+  std::string account_;
 };
 
 // Client library errors: the server was not reached or the connection broke.
@@ -346,6 +483,7 @@ bool is_connection_error(unsigned code) { return code >= CR_MIN_ERROR && code <=
 bool is_login_refusal(unsigned code) {
   switch (code) {
     case ER_ACCESS_DENIED_ERROR:
+    case ER_ACCESS_DENIED_NO_PASSWORD_ERROR:
     case ER_HOST_NOT_PRIVILEGED:
     case ER_MUST_CHANGE_PASSWORD:
     case ER_MUST_CHANGE_PASSWORD_LOGIN:
@@ -421,10 +559,22 @@ bool too_many_failures(const std::string &name, Int64 now) {
 
 void count_failure(const std::string &name, Int64 now) {
   std::lock_guard<std::mutex> lock(g_state->failures_mutex);
-  if (g_state->failures.size() >= kMaxFailureRecords) {
-    // Names that do not exist can be invented without end. Dropping the
-    // records lets every name start a new window, which is the lesser harm.
-    g_state->failures.clear();
+  if (g_state->failures.size() >= kMaxFailureRecords &&
+      g_state->failures.find(name) == g_state->failures.end()) {
+    // Names that do not exist can be invented without end. The records of
+    // names that are not locked out go; a lock-out stays until its window
+    // ends, so inventing names does not buy more attempts at a password.
+    for (auto it = g_state->failures.begin(); it != g_state->failures.end();) {
+      if (now - it->second.window_start_ms > config().failedLoginWindowMS ||
+          it->second.count < config().maxFailedLogins) {
+        it = g_state->failures.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (g_state->failures.size() >= kMaxFailureRecords) {
+      return;
+    }
   }
   Failures &failures = g_state->failures[name];
   if (failures.count == 0 || now - failures.window_start_ms > config().failedLoginWindowMS) {
@@ -440,18 +590,24 @@ void clear_failures(const std::string &name) {
 }
 
 struct Check {
+  const Access *access = nullptr;
+  std::vector<std::string_view> columns;  // sorted, without repeats
   std::string key;
-  std::string sql;
   bool have_cached = false;  // an answer no older than the hard limit
   bool fresh = false;        // an answer no older than the soft limit
   bool allowed = false;
+  // When the MySQL server gave the answer in `allowed`; 0 for an answer that
+  // is not to be remembered.
+  Int64 checked_ms = 0;
 };
 
 /*
-The common path of authenticate and authorize. `accesses` may be empty.
+The common path of authenticate and authorize. `accesses` may be empty. With
+`account_out` the caller gets the user part of the account the MySQL server
+logged the user in as.
 */
 RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &accesses,
-                std::string *user_out) {
+                std::string *account_out) {
   std::string user;
   std::string password;
   if (!credentials_of(req, &user, &password)) {
@@ -463,56 +619,90 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
     std::string &secret;
     ~Cleanse() { OPENSSL_cleanse(secret.data(), secret.size()); }
   } cleanse{password};
-  if (user_out != nullptr) {
-    *user_out = user;
+  for (const Access &access : accesses) {
+    if (!can_be_granted(access)) {
+      return not_authorized();
+    }
+  }
+
+  ThreadAnswers &mine = t_answers;
+  Fingerprint fingerprint{};
+  if (!mine.hash.fingerprint(user, password, &fingerprint)) {
+    rdrs_logger::error("MySQL authentication: cannot hash the credentials");
+    return status_of(HTTP_CODE::SERVER_ERROR, "the credentials could not be checked");
+  }
+  Int64 now = now_ms();
+  const Int64 soft = config().cacheSoftTTLMS;
+  const Int64 hard = config().cacheHardTTLMS;
+
+  // What this thread answered to the same request before.
+  std::string &signature = mine.signature;
+  signature.assign(reinterpret_cast<const char *>(fingerprint.data()), fingerprint.size());
+  for (const Access &access : accesses) {
+    append_access(&signature, access, listed_columns(access));
+  }
+  if (account_out == nullptr) {
+    auto answered = mine.answers.find(signature);
+    if (answered != mine.answers.end()) {
+      if (now <= answered->second.fresh_until_ms) {
+        return answered->second.allowed ? ok() : not_authorized();
+      }
+      mine.answers.erase(answered);
+    }
   }
 
   std::vector<Check> checks;
   checks.reserve(accesses.size());
   for (const Access &access : accesses) {
-    if (access.db == "mysql" || access.db.empty() || access.table.empty()) {
-      return not_authorized();
-    }
-    std::vector<std::string_view> columns = columns_of(access);
     Check item;
-    item.key = cache_key(access, columns);
-    item.sql = statement_for(access, columns);
-    if (item.sql.empty()) {
-      return not_authorized();
-    }
+    item.access = &access;
+    item.columns = columns_of(access);
+    item.key = cache_key(access, item.columns);
     checks.push_back(std::move(item));
   }
 
-  const Int64 now = now_ms();
-  const Int64 soft = config().cacheSoftTTLMS;
-  const Int64 hard = config().cacheHardTTLMS;
-  Fingerprint fingerprint = fingerprint_of(user, password);
-  std::shared_ptr<User> entry = find_user(user);
-
-  // What the cache says about this password and these accesses.
+  std::shared_ptr<User> entry;
   bool login_cached = false;
   bool login_fresh = false;
-  if (entry != nullptr) {
-    std::lock_guard<std::mutex> lock(entry->mutex);
-    if (same(entry->fingerprint, fingerprint)) {
-      login_cached = now - entry->login_checked_ms <= hard;
-      login_fresh = now - entry->login_checked_ms <= soft;
-      for (Check &item : checks) {
-        auto found = entry->decisions.find(item.key);
-        if (found != entry->decisions.end() && now - found->second.checked_ms <= hard) {
-          item.have_cached = true;
-          item.fresh = now - found->second.checked_ms <= soft;
-          item.allowed = found->second.allowed;
+  Int64 login_checked_ms = 0;
+  bool all_cached = false;
+  bool all_fresh = false;
+  // What the shared cache says about this password and these accesses.
+  auto read_cache = [&]() {
+    entry = find_user(user);
+    login_cached = login_fresh = false;
+    login_checked_ms = 0;
+    for (Check &item : checks) {
+      item.have_cached = item.fresh = item.allowed = false;
+      item.checked_ms = 0;
+    }
+    if (entry != nullptr) {
+      std::lock_guard<std::mutex> lock(entry->mutex);
+      if (same(entry->fingerprint, fingerprint)) {
+        login_checked_ms = entry->login_checked_ms;
+        login_cached = now - login_checked_ms <= hard;
+        login_fresh = now - login_checked_ms <= soft;
+        if (account_out != nullptr) {
+          *account_out = entry->account;
+        }
+        for (Check &item : checks) {
+          auto found = entry->decisions.find(item.key);
+          if (found != entry->decisions.end() && now - found->second.checked_ms <= hard) {
+            item.have_cached = true;
+            item.fresh = now - found->second.checked_ms <= soft;
+            item.allowed = found->second.allowed;
+            item.checked_ms = found->second.checked_ms;
+          }
         }
       }
     }
-  }
-  bool all_cached = login_cached;
-  bool all_fresh = login_fresh;
-  for (const Check &item : checks) {
-    all_cached = all_cached && item.have_cached;
-    all_fresh = all_fresh && item.fresh;
-  }
+    all_cached = login_cached;
+    all_fresh = login_fresh;
+    for (const Check &item : checks) {
+      all_cached = all_cached && item.have_cached;
+      all_fresh = all_fresh && item.fresh;
+    }
+  };
   auto from_cache = [&]() {
     for (const Check &item : checks) {
       if (!item.allowed) {
@@ -521,19 +711,33 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
     }
     return ok();
   };
+  // Keeps an answer for this thread while every answer of the MySQL server
+  // behind it is fresh.
+  auto remember = [&](const RS_Status &status) {
+    Int64 oldest = login_checked_ms;
+    for (const Check &item : checks) {
+      oldest = std::min(oldest, item.checked_ms);
+    }
+    if (oldest <= 0 || oldest + soft <= now) {
+      return;
+    }
+    if (mine.answers.size() >= kMaxAnswersPerThread) {
+      mine.answers.clear();
+    }
+    mine.answers[signature] =
+        ThreadAnswers::Answer{status.http_code == HTTP_CODE::SUCCESS, oldest + soft};
+  };
+
+  read_cache();
   if (all_fresh) {
-    return from_cache();
+    RS_Status status = from_cache();
+    remember(status);
+    return status;
   }
 
-  if (!login_cached && too_many_failures(user, now)) {
-    return status_of(HTTP_CODE::TOO_MANY_REQUESTS,
-                     "too many failed logins for this user; try again later");
-  }
-  if (now < g_state->server_unreachable_until_ms.load()) {
-    return all_cached ? from_cache() : unavailable();
-  }
   // Answers that are only past the soft limit are refreshed by one request
-  // at a time; the others use them as they are.
+  // at a time; the others use them as they are. Without usable answers the
+  // requests of a user wait for the one that asks.
   struct Refreshing {
     User *user = nullptr;
     ~Refreshing() {
@@ -542,11 +746,34 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
       }
     }
   } refreshing;
+  std::unique_lock<std::mutex> asking;
   if (all_cached) {
-    if (entry->refreshing.exchange(true)) {
+    if (now < g_state->server_unreachable_until_ms.load() || entry->refreshing.exchange(true)) {
       return from_cache();
     }
     refreshing.user = entry.get();
+  } else {
+    if (!login_cached && too_many_failures(user, now)) {
+      return status_of(HTTP_CODE::TOO_MANY_REQUESTS,
+                       "too many failed logins for this user; try again later");
+    }
+    asking = std::unique_lock<std::mutex>(
+        g_state->login_locks[std::hash<std::string>{}(user) % kLoginLocks]);
+    now = now_ms();
+    read_cache();
+    if (all_fresh) {
+      RS_Status status = from_cache();
+      remember(status);
+      return status;
+    }
+    // The requests this one waited for may have used up the user's attempts.
+    if (!login_cached && too_many_failures(user, now)) {
+      return status_of(HTTP_CODE::TOO_MANY_REQUESTS,
+                       "too many failed logins for this user; try again later");
+    }
+    if (now < g_state->server_unreachable_until_ms.load()) {
+      return all_cached ? from_cache() : unavailable();
+    }
   }
 
   Connection connection;
@@ -577,18 +804,24 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
     auto fresh_entry = std::make_shared<User>();
     fresh_entry->fingerprint = fingerprint;
     fresh_entry->login_checked_ms = now;
+    fresh_entry->account = connection.account();
     std::unique_lock<std::shared_mutex> lock(g_state->users_mutex);
     g_state->users[user] = fresh_entry;
     entry = fresh_entry;
   } else {
     std::lock_guard<std::mutex> lock(entry->mutex);
     entry->login_checked_ms = now;
+    entry->account = connection.account();
+  }
+  login_checked_ms = now;
+  if (account_out != nullptr) {
+    *account_out = connection.account();
   }
 
   RS_Status result = ok();
   for (Check &item : checks) {
     if (!item.fresh) {
-      unsigned prepare_error = connection.prepare(item.sql);
+      unsigned prepare_error = connection.prepare(statement_for(*item.access, item.columns));
       if (is_connection_error(prepare_error) || is_server_trouble(prepare_error)) {
         // No answer. A cached one that is still usable stands in for it.
         rdrs_logger::warn("MySQL authentication: a privilege check failed with MySQL error " +
@@ -596,6 +829,7 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
         if (!item.have_cached) {
           return unavailable();
         }
+        item.checked_ms = 0;
       } else {
         item.allowed = prepare_error == 0;
         if (prepare_error != 0 && !is_denial(prepare_error)) {
@@ -604,7 +838,9 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
           // column. Refused, and asked again next time.
           rdrs_logger::warn("MySQL authentication: a privilege check was refused with MySQL "
                             "error " + std::to_string(prepare_error));
+          item.checked_ms = 0;
         } else {
+          item.checked_ms = now;
           std::lock_guard<std::mutex> lock(entry->mutex);
           if (entry->decisions.size() >= kMaxDecisionsPerUser) {
             entry->decisions.clear();
@@ -617,16 +853,19 @@ RS_Status check(const drogon::HttpRequestPtr &req, const std::vector<Access> &ac
       result = not_authorized();
     }
   }
+  remember(result);
   return result;
 }
 
 RS_Status authorize_admin(const drogon::HttpRequestPtr &req) {
-  std::string user;
-  RS_Status status = check(req, {}, &user);
+  // By the account the MySQL server chose, not by the name in the request:
+  // an anonymous account accepts any name.
+  std::string account;
+  RS_Status status = check(req, {}, &account);
   if (status.http_code != HTTP_CODE::SUCCESS) {
     return status;
   }
-  return g_state->admin_users.count(user) != 0 ? ok() : not_authorized();
+  return !account.empty() && g_state->admin_users.count(account) != 0 ? ok() : not_authorized();
 }
 
 enum class Route {
