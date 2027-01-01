@@ -312,7 +312,7 @@ Next TRPMAN 9501 // RonDB numbers
 Next BACKUP 10076
 Next PGMAN 11010
 Next DBTUX 12011
-Next SUMA 13065
+Next SUMA 13066
 Next LGMAN 15002
 Next TSMAN 16002
 Next DBSPJ 17550 (17530-17549 RonDB)
@@ -1414,6 +1414,10 @@ SUMA:
        the number of seconds until the changes of the failed node are resent.
 13064: Part of 13063, set while waiting. Ignore SUB_GCP_COMPLETE_ACK from other
        SUMAs, so that there are changes to resend after the node failure.
+13065: Insert it in a starting node and in the node that hands over buckets to
+       it. The starting node does not send the changes after the handover. The
+       other node crashes it when the first of them has been buffered, before
+       the handover is complete.
 
 LGMAN:
 -----
