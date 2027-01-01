@@ -8742,10 +8742,23 @@ void Suma::resend_bucket(Signal *signal, Uint32 buck, Uint64 min_gci,
           last_page = next_page;
           CHECK_PAGE(next_page);
           page = c_page_pool.getPtr(next_page);
-          ndbrequire(page->m_words_used > 0);
           ptr_part = page->m_data;
-          next_page = page->m_next_page;
-          end = page->m_data + page->m_words_used;
+          if (next_page == bucket->m_buffer_head.m_page_id) {
+            /**
+             * Rows are still added to this page. Its header is written when
+             * the page is full or the takeover completes, so the end is taken
+             * from the bucket head, as for the first page above.
+             */
+            jam();
+            ndbrequire(bucket->m_buffer_head.m_page_pos > 0);
+            end = page->m_data + bucket->m_buffer_head.m_page_pos;
+            next_page = RNIL;
+          } else {
+            jam();
+            ndbrequire(page->m_words_used > 0);
+            end = page->m_data + page->m_words_used;
+            next_page = page->m_next_page;
+          }
         }
         src_part = ptr_part;
         Uint32 header_word_part = *src_part;
